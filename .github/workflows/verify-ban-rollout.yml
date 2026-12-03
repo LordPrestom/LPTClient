@@ -1,0 +1,26 @@
+name: Verify launcher ban rollout
+on:
+  push:
+    branches: [lpt/discord-ban-role]
+    paths: ['.github/workflows/verify-ban-rollout.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test Discord role access
+        run: node --test server.test.mjs
+      - name: Check the deployed server revision
+        env:
+          EXPECTED_REVISION: 125d34204917754f174ce0b8582a4f3657001a24
+        run: |
+          for attempt in {1..12}; do
+            if curl --silent --show-error --fail --max-time 12 https://lptclient.onrender.com/healthz | jq -e --arg sha "$EXPECTED_REVISION" '.status == "ok" and .revision == $sha'; then
+              exit 0
+            fi
+            sleep 8
+          done
+          exit 1
