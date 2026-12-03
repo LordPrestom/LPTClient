@@ -55,6 +55,7 @@ export function makeServer({origin,secret,storage,request=fetch}){
     try{
       if(req.headers.host!==base.host)fail(400,'Неверный адрес сервера.');
       const u=new URL(req.url,origin),route=req.method+' '+u.pathname;
+      if(route==='GET /healthz')return json({status:'ok',revision:process.env.RENDER_GIT_COMMIT||null});
       if(route==='POST /device'){
         if(flows.size>1000)fail(429,'Повтори позже.');
         const key=id(),proof=id();flows.set(key,{proof,until:now+300000});
