@@ -8,14 +8,19 @@ import {Transform} from 'node:stream';
 import {fileURLToPath} from 'node:url';
 
 export const guild='1449097340807024784', owner='1449151640505421875', admin='1449097691920334990', participant='1449097916655472660';
+export const ban='1577873727381839942';
+const hasBan=member=>Array.isArray(member?.roles)&&member.roles.includes(ban);
 export function role(member){
-  if(!Array.isArray(member?.roles) || member.pending) return null;
+  if(!Array.isArray(member?.roles) || member.pending || hasBan(member)) return null;
   if(member.roles.includes(owner)) return 'Овнер';
   if(member.roles.includes(admin)) return 'Админ';
   return member.roles.includes(participant) ? 'Игрок' : null;
 }
 const id=()=>randomBytes(32).toString('hex');
 function fail(status,message){throw Object.assign(Error(message),{status});}
+function denyBanned(status=403){
+  throw Object.assign(Error('Доступ к LPT CLIENT заблокирован ролью «Бан» на сервере LordPrestomTEAM-LPT.'),{status,reason:'banned'});
+}
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const html=body=>'<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>LPT CLIENT</title><style>body{background:#101917;color:#e7f4ee;font:17px system-ui;max-width:640px;margin:12vh auto;padding:24px}a,button{color:#95edba}section{background:#1d2b27;padding:22px;border-radius:16px}input,button{margin:8px;padding:8px;background:#13221c;color:white;border:1px solid #72877a;border-radius:7px}</style><h1>LPT CLIENT</h1>'+body+'</html>';
 
@@ -32,6 +37,7 @@ export function makeServer({origin,secret,storage,request=fetch}){
     if(res.status===401)fail(401,'Войди в Discord ещё раз.');
     if(!res.ok)fail(503,'Discord временно недоступен.');
     const member=await res.json(), rank=role(member);
+    if(!rank&&hasBan(member))denyBanned();
     if(member?.pending)fail(403,'Заверши вступление в LordPrestomTEAM-LPT.');
     if(!rank)fail(403,'Для входа нужна роль «Участник», «Админ» или «Овнер» в LordPrestomTEAM-LPT.');
     return {rank,name:member.user?.global_name||member.user?.username||member.nick||'Участник'};
@@ -49,6 +55,7 @@ export function makeServer({origin,secret,storage,request=fetch}){
     try{
       if(req.headers.host!==base.host)fail(400,'Неверный адрес сервера.');
       const u=new URL(req.url,origin),route=req.method+' '+u.pathname;
+      if(route==='GET /healthz')return json({status:'ok',revision:process.env.RENDER_GIT_COMMIT||null});
       if(route==='POST /device'){
         if(flows.size>1000)fail(429,'Повтори позже.');
         const key=id(),proof=id();flows.set(key,{proof,until:now+300000});
@@ -73,12 +80,12 @@ export function makeServer({origin,secret,storage,request=fetch}){
           await membership(t.access_token);
           const sid=id();sessions.set(sid,{token:t.access_token,tokenUntil:Date.now()+t.expires_in*1000,until:Date.now()+Math.min(t.expires_in,3600)*1000});
           f.sid=sid;res.setHeader('Set-Cookie',[cookie('session',sid,3600),cookie('login','',0)]);return redirect('/');
-        }catch(e){f.error=e.status||503;throw e;}
+        }catch(e){f.error=e.status||503;f.banned=e.reason==='banned';throw e;}
       }
       if(route==='GET /device'){
         const key=u.searchParams.get('key'), f=flows.get(key);
         if(!f||req.headers.authorization!=='Bearer '+f.proof)fail(403,'Вход недоступен.');
-        if(f.error){flows.delete(key);fail(f.error,'Discord не подтвердил вход или членство на сервере.');}
+        if(f.error){flows.delete(key);if(f.banned)denyBanned();fail(f.error,'Discord не подтвердил вход или членство на сервере.');}
         if(!f.sid)return json({waiting:true});
         const user=await membership(sessions.get(f.sid).token);
         const downloadKey=id(), browserSession=sessions.get(f.sid);
@@ -89,9 +96,15 @@ export function makeServer({origin,secret,storage,request=fetch}){
         const bearer=req.headers.authorization||'';
         const desktop=bearer.startsWith('Bearer ')?downloadSessions.get(bearer.slice(7)):null;
         if(!desktop)fail(401,'Сеанс истёк. Войди через Discord ещё раз.');
+        try{await membership(desktop.token);}
+        catch(e){
+          if(e.status===401||e.status===403)downloadSessions.delete(bearer.slice(7));
+          // Older launchers return to sign-in on a 401 from their update check.
+          if(route==='GET /desktop/latest'&&e.reason==='banned')denyBanned(401);
+          throw e;
+        }
         const release=await latest();
         if(route==='GET /desktop/latest')return json({release});
-        await membership(desktop.token);
         if(!release||release.hash!==u.searchParams.get('hash'))fail(409,'Опубликована другая версия.');
         const file=path.join(dir,release.hash+'.exe'),info=await stat(file);
         res.setHeader('Content-Type','application/octet-stream');res.setHeader('Content-Length',String(info.size));
@@ -127,7 +140,7 @@ export function makeServer({origin,secret,storage,request=fetch}){
         }finally{await Promise.all([tmp,meta].map(p=>unlink(p).catch(()=>{})));}
       }
       fail(404,'Страница не найдена.');
-    }catch(e){if(!res.headersSent&&!res.destroyed){res.statusCode=e.status||503;send(e.status?e.message:'Сервис временно недоступен.');}else res.end();}
+    }catch(e){if(!res.headersSent&&!res.destroyed){res.statusCode=e.status||503;if(e.reason==='banned')res.setHeader('X-LPT-Reason','banned');send(e.status?e.message:'Сервис временно недоступен.');}else res.end();}
   });
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
