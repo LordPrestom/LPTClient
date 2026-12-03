@@ -1,0 +1,137 @@
+import http from 'node:http';
+import {randomBytes, createHash} from 'node:crypto';
+import {createReadStream,createWriteStream} from 'node:fs';
+import {mkdir,rename,unlink,readFile,writeFile,stat} from 'node:fs/promises';
+import path from 'node:path';
+import {pipeline} from 'node:stream/promises';
+import {Transform} from 'node:stream';
+import {fileURLToPath} from 'node:url';
+
+export const guild='1449097340807024784', owner='1449151640505421875', admin='1449097691920334990', participant='1449097916655472660';
+export function role(member){
+  if(!Array.isArray(member?.roles) || member.pending) return null;
+  if(member.roles.includes(owner)) return 'Овнер';
+  if(member.roles.includes(admin)) return 'Админ';
+  return member.roles.includes(participant) ? 'Игрок' : null;
+}
+const id=()=>randomBytes(32).toString('hex');
+function fail(status,message){throw Object.assign(Error(message),{status});}
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const html=body=>'<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>LPT CLIENT</title><style>body{background:#101917;color:#e7f4ee;font:17px system-ui;max-width:640px;margin:12vh auto;padding:24px}a,button{color:#95edba}section{background:#1d2b27;padding:22px;border-radius:16px}input,button{margin:8px;padding:8px;background:#13221c;color:white;border:1px solid #72877a;border-radius:7px}</style><h1>LPT CLIENT</h1>'+body+'</html>';
+
+export function makeServer({origin,secret,storage,request=fetch}){
+  const base=new URL(origin);
+  const local=base.hostname==='127.0.0.1'||base.hostname==='localhost';
+  if(base.origin!==origin||(!local&&base.protocol!=='https:')||!secret)throw Error('Проверь PUBLIC_ORIGIN и DISCORD_CLIENT_SECRET');
+  const cookie=(name,value,age)=>name+'='+value+'; Path=/; HttpOnly; SameSite=Lax; Max-Age='+age+(base.protocol==='https:'?'; Secure':'');
+  const flows=new Map(),sessions=new Map(),downloadSessions=new Map();
+  const dir=path.resolve(storage), manifest=path.join(dir,'latest.json');
+  async function membership(token){
+    const res=await request('https://discord.com/api/v10/users/@me/guilds/'+guild+'/member',{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(10000)});
+    if([403,404].includes(res.status))fail(403,'Вход доступен участникам LordPrestomTEAM-LPT.');
+    if(res.status===401)fail(401,'Войди в Discord ещё раз.');
+    if(!res.ok)fail(503,'Discord временно недоступен.');
+    const member=await res.json(), rank=role(member);
+    if(member?.pending)fail(403,'Заверши вступление в LordPrestomTEAM-LPT.');
+    if(!rank)fail(403,'Для входа нужна роль «Участник», «Админ» или «Овнер» в LordPrestomTEAM-LPT.');
+    return {rank,name:member.user?.global_name||member.user?.username||member.nick||'Участник'};
+  }
+  async function latest(){try{return JSON.parse(await readFile(manifest,'utf8'));}catch(e){if(e.code==='ENOENT')return null;throw e;}}
+  return http.createServer(async(req,res)=>{
+    res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
+    res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'");
+    const now=Date.now();
+    for(const map of [flows,sessions,downloadSessions])for(const [k,v] of map)if(v.until<=now)map.delete(k);
+    const cookies=Object.fromEntries((req.headers.cookie||'').split(';').map(p=>p.trim().split('=')));
+    const send=(body,type='text/plain; charset=utf-8')=>{res.setHeader('Content-Type',type);res.end(body);};
+    const json=obj=>send(JSON.stringify(obj),'application/json');
+    const redirect=url=>{res.writeHead(303,{Location:url});res.end();};
+    try{
+      if(req.headers.host!==base.host)fail(400,'Неверный адрес сервера.');
+      const u=new URL(req.url,origin),route=req.method+' '+u.pathname;
+      if(route==='POST /device'){
+        if(flows.size>1000)fail(429,'Повтори позже.');
+        const key=id(),proof=id();flows.set(key,{proof,until:now+300000});
+        return json({key,proof});
+      }
+      if(route==='GET /login'){
+        const key=u.searchParams.get('key'), f=flows.get(key);
+        if(!f||f.state||f.finished)fail(400,'Начни вход из лаунчера.');
+        f.state=id();res.setHeader('Set-Cookie',cookie('login',f.state,300));
+        const args=new URLSearchParams({client_id:'1577099138544177262',redirect_uri:origin+'/callback',response_type:'code',scope:'identify guilds.members.read',state:key,prompt:'consent'});
+        return redirect('https://discord.com/oauth2/authorize?'+args);
+      }
+      if(route==='GET /callback'){
+        const key=u.searchParams.get('state'),f=flows.get(key);
+        if(!f?.state||f.state!==cookies.login)fail(400,'Подтверждение устарело.');
+        delete f.state; f.finished=true;
+        try{
+          if(!u.searchParams.get('code'))fail(403,'Вход отменён.');
+          const token=await request('https://discord.com/api/v10/oauth2/token',{method:'POST',body:new URLSearchParams({client_id:'1577099138544177262',client_secret:secret,grant_type:'authorization_code',code:u.searchParams.get('code'),redirect_uri:origin+'/callback'}),signal:AbortSignal.timeout(10000)});
+          if(!token.ok)fail(401,'Discord отклонил вход.');
+          const t=await token.json();
+          await membership(t.access_token);
+          const sid=id();sessions.set(sid,{token:t.access_token,tokenUntil:Date.now()+t.expires_in*1000,until:Date.now()+Math.min(t.expires_in,3600)*1000});
+          f.sid=sid;res.setHeader('Set-Cookie',[cookie('session',sid,3600),cookie('login','',0)]);return redirect('/');
+        }catch(e){f.error=e.status||503;throw e;}
+      }
+      if(route==='GET /device'){
+        const key=u.searchParams.get('key'), f=flows.get(key);
+        if(!f||req.headers.authorization!=='Bearer '+f.proof)fail(403,'Вход недоступен.');
+        if(f.error){flows.delete(key);fail(f.error,'Discord не подтвердил вход или членство на сервере.');}
+        if(!f.sid)return json({waiting:true});
+        const user=await membership(sessions.get(f.sid).token);
+        const downloadKey=id(), browserSession=sessions.get(f.sid);
+        downloadSessions.set(downloadKey,{token:browserSession.token,until:browserSession.tokenUntil});
+        flows.delete(key);return json({...user,downloadKey});
+      }
+      if(route==='GET /desktop/latest'||route==='GET /desktop/download'){
+        const bearer=req.headers.authorization||'';
+        const desktop=bearer.startsWith('Bearer ')?downloadSessions.get(bearer.slice(7)):null;
+        if(!desktop)fail(401,'Сеанс истёк. Войди через Discord ещё раз.');
+        const release=await latest();
+        if(route==='GET /desktop/latest')return json({release});
+        await membership(desktop.token);
+        if(!release||release.hash!==u.searchParams.get('hash'))fail(409,'Опубликована другая версия.');
+        const file=path.join(dir,release.hash+'.exe'),info=await stat(file);
+        res.setHeader('Content-Type','application/octet-stream');res.setHeader('Content-Length',String(info.size));
+        return await pipeline(createReadStream(file),res);
+      }
+      const s=sessions.get(cookies.session);
+      if(!s)fail(401,'Для входа открой раздел «Аккаунты» в LPT CLIENT.');
+      const user=await membership(s.token);
+      if(route==='GET /'){
+        const release=await latest(), canPublish=user.rank!=='Игрок';
+        return send(html('<p>LordPrestomTEAM-LPT · '+esc(user.name)+' · '+esc(user.rank)+'</p><section><h2>Обновления</h2>'+(release?'<a href="/download">Скачать LPT CLIENT '+esc(release.version)+'</a>':'Опубликованных обновлений пока нет.')+(canPublish?'<hr><h3>Опубликовать обновление</h3><form id="publish"><input name="version" placeholder="1.0.1" required><input name="file" type="file" accept=".exe" required><button>Опубликовать</button></form><p id="result"></p><script src="/publish.js"></script>':'')+'</section>'),'text/html; charset=utf-8');
+      }
+      if(route==='GET /download'){
+        const release=await latest();if(!release)fail(404,'Обновлений пока нет.');
+        const file=path.join(dir,release.hash+'.exe');await stat(file);
+        res.setHeader('Content-Disposition','attachment; filename="LPT-Client-'+release.version+'.exe"');
+        return await pipeline(createReadStream(file),res);
+      }
+      if(user.rank==='Игрок')fail(403,'Для публикации нужна роль администратора или владельца.');
+      if(route==='GET /publish.js')return send("document.querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.target,b=f.querySelector('button');b.disabled=true;try{const r=await fetch('/release?v='+encodeURIComponent(f.version.value),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f.file.files[0]});document.querySelector('#result').textContent=await r.text();if(r.ok)location.reload()}catch{document.querySelector('#result').textContent='Ошибка сети'}finally{b.disabled=false}}",'text/javascript');
+      if(route==='POST /release'){
+        if(req.headers.origin!==origin||req.headers['content-type']!=='application/octet-stream')fail(403,'Неверный источник запроса.');
+        const version=u.searchParams.get('v');if(!/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version))fail(400,'Укажи версию в формате 1.0.1.');
+        await mkdir(dir,{recursive:true});const tmp=path.join(dir,id()+'.tmp'),meta=tmp+'.json',hash=createHash('sha256');
+        let bytes=0,first=Buffer.alloc(0);
+        try{
+          await pipeline(req,new Transform({transform(chunk,enc,cb){bytes+=chunk.length;if(bytes>160*1024*1024)return cb(Object.assign(Error('Слишком большой файл'),{status:413}));if(first.length<2)first=Buffer.concat([first,chunk.subarray(0,2-first.length)]);hash.update(chunk);cb(null,chunk);}}),createWriteStream(tmp,{flags:'wx'}));
+          if(first.toString()!=='MZ')fail(400,'Выбери Windows EXE.');
+          if((await membership(s.token)).rank==='Игрок')fail(403,'Право публикации отозвано.');
+          const digest=hash.digest('hex');await rename(tmp,path.join(dir,digest+'.exe'));
+          await writeFile(meta,JSON.stringify({version,hash:digest}));await rename(meta,manifest);
+          return send('Обновление опубликовано.');
+        }finally{await Promise.all([tmp,meta].map(p=>unlink(p).catch(()=>{})));}
+      }
+      fail(404,'Страница не найдена.');
+    }catch(e){if(!res.headersSent&&!res.destroyed){res.statusCode=e.status||503;send(e.status?e.message:'Сервис временно недоступен.');}else res.end();}
+  });
+}
+if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+  const origin=process.env.PUBLIC_ORIGIN||'http://127.0.0.1:47831';
+  const server=makeServer({origin,secret:process.env.DISCORD_CLIENT_SECRET,storage:process.env.RELEASE_DIR||'releases'});
+  server.listen(Number(process.env.PORT||47831),process.env.BIND_HOST||'127.0.0.1',()=>console.log('LPT CLIENT: '+origin));
+}
