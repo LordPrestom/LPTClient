@@ -12,12 +12,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: eddd204e8537fb81508f576d58d2df7982be1779
+          ref: 41002e12c355f5e351942fced296748b8214dedb
       - name: Test login recovery and ban enforcement
         run: node --test server.test.mjs
       - name: Check the live launcher and Discord redirect
         env:
-          EXPECTED_REVISION: 125d34204917754f174ce0b8582a4f3657001a24
+          EXPECTED_REVISION: 41002e12c355f5e351942fced296748b8214dedb
         run: |
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
