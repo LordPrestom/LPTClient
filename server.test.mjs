@@ -10,15 +10,9 @@ test('Ban overrides every launcher role', () => {
   }
 });
 
-test('Ban blocks fresh sign-in and existing desktop and browser sessions', async t => {
-  let roles = [owner];
-  // The incoming host is fixed so the real server can enforce its configured origin.
+async function startLoginServer(t, discordRequest) {
   const host = '127.0.0.1:47839';
-  const server = makeServer({origin: 'http://' + host, secret: 'test', storage: '.',
-    request: async url => url.endsWith('/token')
-      ? Response.json({access_token: 'mock', expires_in: 900})
-      : Response.json({roles, user: {username: 'test'}})
-  });
+  const server = makeServer({origin: 'http://' + host, secret: 'test', storage: '.', request: discordRequest});
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
@@ -49,6 +43,14 @@ test('Ban blocks fresh sign-in and existing desktop and browser sessions', async
     return {callback, poll: () => read('/device?key=' + pair.key, {bearer: pair.proof})};
   }
 
+  return {login, read};
+}
+
+test('Ban blocks fresh sign-in and existing desktop and browser sessions', async t => {
+  let roles = [owner];
+  const {login,read} = await startLoginServer(t, async url => url.endsWith('/token')
+    ? Response.json({access_token: 'mock', expires_in: 900})
+    : Response.json({roles, user: {username: 'test'}}));
   const active = await login();
   assert.equal(active.callback.status, 303);
   const cookie = active.callback.headers['set-cookie'][0].split(';')[0];
@@ -75,4 +77,54 @@ test('Ban blocks fresh sign-in and existing desktop and browser sessions', async
   assert.equal((await read('/desktop/latest', {bearer})).status, 401);
   const restored = await login();
   assert.equal(JSON.parse((await restored.poll()).body).rank, 'Игрок');
+});
+
+for (const status of [429, 503]) {
+  test('Discord ' + status + ' during login keeps the flow pending and retries the role check', async t => {
+    let roleChecks = 0, tokens = 0;
+    const {login, read} = await startLoginServer(t, async url => {
+      if (url.endsWith('/token')) {
+        tokens++;
+        return Response.json({access_token: 'mock', expires_in: 900});
+      }
+      if (++roleChecks === 1) {
+        return status === 429
+          ? Response.json({retry_after: 0.8}, {status, headers: {'Retry-After': '1'}})
+          : new Response(null, {status});
+      }
+      return Response.json({roles: [participant]});
+    });
+    const flow = await login();
+    assert.equal(flow.callback.status, 303);
+    const cookie = flow.callback.headers['set-cookie'][0].split(';')[0];
+    const page = await read('/', {cookie});
+    assert.match(page.body, /Проверяем роли/);
+    assert.doesNotMatch(page.body, /Опубликовать|Скачать LPT/);
+    assert.deepEqual(JSON.parse((await flow.poll()).body), {waiting: true});
+    const blockedDownload = await read('/download', {cookie});
+    assert.equal(blockedDownload.status, 503);
+    assert.ok(Number(blockedDownload.headers['retry-after']) >= 1);
+    assert.equal(roleChecks, 1);
+    await new Promise(resolve => setTimeout(resolve, (status === 429 ? 1000 : 5000) + 60));
+    const identity = JSON.parse((await flow.poll()).body);
+    assert.equal(identity.rank, 'Игрок');
+    assert.ok(identity.downloadKey);
+    assert.equal(tokens, 1);
+    assert.equal(roleChecks, 2);
+  });
+}
+
+test('Recovering Discord still denies a banned player after a temporary failure', async t => {
+  let attempts = 0;
+  const {login} = await startLoginServer(t, async url => {
+    if (url.endsWith('/token')) return Response.json({access_token:'mock', expires_in:900});
+    if (++attempts === 1) return Response.json({retry_after:0.1}, {status:429});
+    return Response.json({roles:[ban, owner]});
+  });
+  const flow = await login();
+  assert.equal(flow.callback.status, 303);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  const result = await flow.poll();
+  assert.equal(result.status, 403);
+  assert.equal(result.headers['x-lpt-reason'], 'banned');
 });
