@@ -1,0 +1,51 @@
+name: Verify Discord login recovery
+on:
+  push:
+    branches: [lpt/discord-ban-role]
+    paths: ['.github/workflows/verify-login-recovery.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: eddd204e8537fb81508f576d58d2df7982be1779
+      - name: Test login recovery and ban enforcement
+        run: node --test server.test.mjs
+      - name: Check the live launcher and Discord redirect
+        env:
+          EXPECTED_REVISION: 125d34204917754f174ce0b8582a4f3657001a24
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { setTimeout as sleep } from 'node:timers/promises';
+          const origin = 'https://lptclient.onrender.com';
+          const get = (path, init) => fetch(origin + path, {redirect:'manual', signal:AbortSignal.timeout(60000), ...init});
+          let health;
+          for (let i = 0; i < 12; i++) {
+            try { health = await (await get('/healthz')).json(); } catch {}
+            if (health?.revision === process.env.EXPECTED_REVISION) break;
+            await sleep(5000);
+          }
+          assert.equal(health?.revision, process.env.EXPECTED_REVISION);
+          assert.equal(health.status, 'ok');
+          const init = await get('/device', {method:'POST'});
+          assert.equal(init.status, 200);
+          const {key, proof} = await init.json();
+          const login = await get('/login?key=' + encodeURIComponent(key));
+          assert.equal(login.status, 303);
+          const url = new URL(login.headers.get('location'));
+          assert.equal(url.origin + url.pathname, 'https://discord.com/oauth2/authorize');
+          assert.equal(url.searchParams.get('redirect_uri'), origin + '/callback');
+          assert.ok(url.searchParams.get('scope').split(' ').includes('guilds.members.read'));
+          const cookie = login.headers.get('set-cookie').split(';')[0];
+          const poll = () => get('/device?key=' + encodeURIComponent(key), {headers:{authorization:'Bearer ' + proof}});
+          assert.deepEqual(await (await poll()).json(), {waiting:true});
+          const callback = await get('/callback?error=access_denied&state=' + encodeURIComponent(key), {headers:{cookie}});
+          assert.equal(callback.status, 403);
+          assert.equal((await poll()).status, 403);
+          console.log('Verified revision, launcher sign-in, Discord redirect and cancellation callback.');
+          JS
