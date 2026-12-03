@@ -31,23 +31,61 @@ export function makeServer({origin,secret,storage,request=fetch}){
   const cookie=(name,value,age)=>name+'='+value+'; Path=/; HttpOnly; SameSite=Lax; Max-Age='+age+(base.protocol==='https:'?'; Secure':'');
   const flows=new Map(),sessions=new Map(),downloadSessions=new Map();
   const dir=path.resolve(storage), manifest=path.join(dir,'latest.json');
-  async function membership(token){
-    const res=await request('https://discord.com/api/v10/users/@me/guilds/'+guild+'/member',{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(10000)});
+  const memberRequests=new Map(), memberCooldowns=new Map();
+  let sharedRetryAt=0;
+
+  function postpone(token,seconds,shared=false){
+    const until=Date.now()+Math.ceil(seconds*1000);
+    memberCooldowns.set(token,{until});
+    if(shared)sharedRetryAt=Math.max(sharedRetryAt,until);
+    throw memberDelay(until);
+  }
+  function memberDelay(until){
+    return Object.assign(Error('Ожидаем повторной проверки ролей Discord.'),{status:503,retryAt:until});
+  }
+  async function readMember(token){
+    let res;
+    try{
+      res=await request('https://discord.com/api/v10/users/@me/guilds/'+guild+'/member',{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(10000)});
+    }catch{postpone(token,5);}
+    if(res.status===429){
+      const limit=await res.json().catch(()=>null);
+      const header=res.headers.get('Retry-After');
+      const delay=Math.max(Number(header)||0,Number(limit?.retry_after)||0,
+        header && !Number.isFinite(Number(header)) ? (Date.parse(header)-Date.now())/1000||0 : 0);
+      const scope=res.headers.get('X-RateLimit-Scope');
+      console.warn('Discord membership returned HTTP 429');
+      postpone(token,delay>0 ? delay : 5,Boolean(limit?.global)||scope==='global'||scope==='shared'||res.headers.get('X-RateLimit-Global')==='true');
+    }
+    if(res.status>=500 && res.status<=599){
+      console.warn('Discord membership returned HTTP',res.status);
+      postpone(token,5);
+    }
     if([403,404].includes(res.status))fail(403,'Вход доступен участникам LordPrestomTEAM-LPT.');
     if(res.status===401)fail(401,'Войди в Discord ещё раз.');
-    if(!res.ok)fail(503,'Discord временно недоступен.');
-    const member=await res.json(), rank=role(member);
+    if(!res.ok)fail(502,'Discord отклонил запрос ролей (HTTP '+res.status+').');
+    let member;
+    try{member=await res.json();}catch{postpone(token,5);}
+    const rank=role(member);
     if(!rank&&hasBan(member))denyBanned();
     if(member?.pending)fail(403,'Заверши вступление в LordPrestomTEAM-LPT.');
     if(!rank)fail(403,'Для входа нужна роль «Участник», «Админ» или «Овнер» в LordPrestomTEAM-LPT.');
     return {rank,name:member.user?.global_name||member.user?.username||member.nick||'Участник'};
+  }
+  function membership(token){
+    const until=Math.max(sharedRetryAt,memberCooldowns.get(token)?.until||0);
+    if(until>Date.now())return Promise.reject(memberDelay(until));
+    if(!memberRequests.has(token)){
+      memberRequests.set(token,readMember(token).finally(()=>memberRequests.delete(token)));
+    }
+    return memberRequests.get(token);
   }
   async function latest(){try{return JSON.parse(await readFile(manifest,'utf8'));}catch(e){if(e.code==='ENOENT')return null;throw e;}}
   return http.createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'");
     const now=Date.now();
-    for(const map of [flows,sessions,downloadSessions])for(const [k,v] of map)if(v.until<=now)map.delete(k);
+    for(const map of [flows,sessions,downloadSessions,memberCooldowns])for(const [k,v] of map)if(v.until<=now)map.delete(k);
     const cookies=Object.fromEntries((req.headers.cookie||'').split(';').map(p=>p.trim().split('=')));
     const send=(body,type='text/plain; charset=utf-8')=>{res.setHeader('Content-Type',type);res.end(body);};
     const json=obj=>send(JSON.stringify(obj),'application/json');
@@ -77,7 +115,8 @@ export function makeServer({origin,secret,storage,request=fetch}){
           const token=await request('https://discord.com/api/v10/oauth2/token',{method:'POST',body:new URLSearchParams({client_id:'1577099138544177262',client_secret:secret,grant_type:'authorization_code',code:u.searchParams.get('code'),redirect_uri:origin+'/callback'}),signal:AbortSignal.timeout(10000)});
           if(!token.ok)fail(401,'Discord отклонил вход.');
           const t=await token.json();
-          await membership(t.access_token);
+          // The browser session proves OAuth consent. Every protected route still checks roles.
+          try{await membership(t.access_token);}catch(e){if(!e.retryAt)throw e;}
           const sid=id();sessions.set(sid,{token:t.access_token,tokenUntil:Date.now()+t.expires_in*1000,until:Date.now()+Math.min(t.expires_in,3600)*1000});
           f.sid=sid;res.setHeader('Set-Cookie',[cookie('session',sid,3600),cookie('login','',0)]);return redirect('/');
         }catch(e){f.error=e.status||503;f.banned=e.reason==='banned';throw e;}
@@ -87,8 +126,13 @@ export function makeServer({origin,secret,storage,request=fetch}){
         if(!f||req.headers.authorization!=='Bearer '+f.proof)fail(403,'Вход недоступен.');
         if(f.error){flows.delete(key);if(f.banned)denyBanned();fail(f.error,'Discord не подтвердил вход или членство на сервере.');}
         if(!f.sid)return json({waiting:true});
-        const user=await membership(sessions.get(f.sid).token);
-        const downloadKey=id(), browserSession=sessions.get(f.sid);
+        const browserSession=sessions.get(f.sid);
+        if(!browserSession)fail(401,'Сеанс истёк. Открой вход из лаунчера ещё раз.');
+        let user;
+        try{user=await membership(browserSession.token);}
+        catch(e){if(e.retryAt)return json({waiting:true});throw e;}
+        if(flows.get(key)!==f||f.until<=Date.now())fail(403,'Начни вход из лаунчера ещё раз.');
+        const downloadKey=id();
         downloadSessions.set(downloadKey,{token:browserSession.token,until:browserSession.tokenUntil});
         flows.delete(key);return json({...user,downloadKey});
       }
@@ -112,7 +156,14 @@ export function makeServer({origin,secret,storage,request=fetch}){
       }
       const s=sessions.get(cookies.session);
       if(!s)fail(401,'Для входа открой раздел «Аккаунты» в LPT CLIENT.');
-      const user=await membership(s.token);
+      let user;
+      try{user=await membership(s.token);}
+      catch(e){
+        if(!e.retryAt||route!=='GET /')throw e;
+        const seconds=Math.max(1,Math.ceil((e.retryAt-Date.now())/1000));
+        res.setHeader('Refresh',String(seconds));
+        return send(html('<section><h2>Проверяем роли в Discord</h2><p>Вход в Discord подтверждён. Следующая попытка через '+seconds+' с. Страница обновится сама.</p></section>'),'text/html; charset=utf-8');
+      }
       if(route==='GET /'){
         const release=await latest(), canPublish=user.rank!=='Игрок';
         return send(html('<p>LordPrestomTEAM-LPT · '+esc(user.name)+' · '+esc(user.rank)+'</p><section><h2>Обновления</h2>'+(release?'<a href="/download">Скачать LPT CLIENT '+esc(release.version)+'</a>':'Опубликованных обновлений пока нет.')+(canPublish?'<hr><h3>Опубликовать обновление</h3><form id="publish"><input name="version" placeholder="1.0.1" required><input name="file" type="file" accept=".exe" required><button>Опубликовать</button></form><p id="result"></p><script src="/publish.js"></script>':'')+'</section>'),'text/html; charset=utf-8');
@@ -140,7 +191,7 @@ export function makeServer({origin,secret,storage,request=fetch}){
         }finally{await Promise.all([tmp,meta].map(p=>unlink(p).catch(()=>{})));}
       }
       fail(404,'Страница не найдена.');
-    }catch(e){if(!res.headersSent&&!res.destroyed){res.statusCode=e.status||503;if(e.reason==='banned')res.setHeader('X-LPT-Reason','banned');send(e.status?e.message:'Сервис временно недоступен.');}else res.end();}
+    }catch(e){if(!res.headersSent&&!res.destroyed){res.statusCode=e.status||503;if(e.retryAt)res.setHeader('Retry-After',String(Math.max(1,Math.ceil((e.retryAt-Date.now())/1000))));if(e.reason==='banned')res.setHeader('X-LPT-Reason','banned');send(e.status?e.message:'Сервис временно недоступен.');}else res.end();}
   });
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
