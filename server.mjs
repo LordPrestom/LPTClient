@@ -24,6 +24,8 @@ function denyBanned(status=403){
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const html=body=>'<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>LPT CLIENT</title><style>body{background:#101917;color:#e7f4ee;font:17px system-ui;max-width:640px;margin:12vh auto;padding:24px}a,button{color:#95edba}section{background:#1d2b27;padding:22px;border-radius:16px}input,button{margin:8px;padding:8px;background:#13221c;color:white;border:1px solid #72877a;border-radius:7px}</style><h1>LPT CLIENT</h1>'+body+'</html>';
 
+const signedInPage = html('<section><h2>Вход через Discord подтверждён</h2><p>Можно закрыть эту вкладку и вернуться в LPT CLIENT.</p></section>');
+
 export function makeServer({origin,secret,storage,request=fetch}){
   const base=new URL(origin);
   const local=base.hostname==='127.0.0.1'||base.hostname==='localhost';
@@ -115,10 +117,8 @@ export function makeServer({origin,secret,storage,request=fetch}){
           const token=await request('https://discord.com/api/v10/oauth2/token',{method:'POST',body:new URLSearchParams({client_id:'1577099138544177262',client_secret:secret,grant_type:'authorization_code',code:u.searchParams.get('code'),redirect_uri:origin+'/callback'}),signal:AbortSignal.timeout(10000)});
           if(!token.ok)fail(401,'Discord отклонил вход.');
           const t=await token.json();
-          // The browser session proves OAuth consent. Every protected route still checks roles.
-          try{await membership(t.access_token);}catch(e){if(!e.retryAt)throw e;}
           const sid=id();sessions.set(sid,{token:t.access_token,tokenUntil:Date.now()+t.expires_in*1000,until:Date.now()+Math.min(t.expires_in,3600)*1000});
-          f.sid=sid;res.setHeader('Set-Cookie',[cookie('session',sid,3600),cookie('login','',0)]);return redirect('/');
+          f.sid=sid;res.setHeader('Set-Cookie',[cookie('session',sid,3600),cookie('login','',0)]);return redirect('/signed-in');
         }catch(e){f.error=e.status||503;f.banned=e.reason==='banned';throw e;}
       }
       if(route==='GET /device'){
@@ -132,6 +132,7 @@ export function makeServer({origin,secret,storage,request=fetch}){
         try{user=await membership(browserSession.token);}
         catch(e){if(e.retryAt)return json({waiting:true});throw e;}
         if(flows.get(key)!==f||f.until<=Date.now())fail(403,'Начни вход из лаунчера ещё раз.');
+        browserSession.user=user;
         const downloadKey=id();
         downloadSessions.set(downloadKey,{token:browserSession.token,until:browserSession.tokenUntil});
         flows.delete(key);return json({...user,downloadKey});
@@ -156,28 +157,27 @@ export function makeServer({origin,secret,storage,request=fetch}){
       }
       const s=sessions.get(cookies.session);
       if(!s)fail(401,'Для входа открой раздел «Аккаунты» в LPT CLIENT.');
-      let user;
-      try{user=await membership(s.token);}
-      catch(e){
-        if(!e.retryAt||route!=='GET /')throw e;
-        const seconds=Math.max(1,Math.ceil((e.retryAt-Date.now())/1000));
-        res.setHeader('Refresh',String(seconds));
-        return send(html('<section><h2>Проверяем роли в Discord</h2><p>Вход в Discord подтверждён. Следующая попытка через '+seconds+' с. Страница обновится сама.</p></section>'),'text/html; charset=utf-8');
-      }
+      // Login completion carries no permission. Only the device exchange grants launcher access.
+      if(route==='GET /signed-in')return send(signedInPage,'text/html; charset=utf-8');
       if(route==='GET /'){
-        const release=await latest(), canPublish=user.rank!=='Игрок';
-        return send(html('<p>LordPrestomTEAM-LPT · '+esc(user.name)+' · '+esc(user.rank)+'</p><section><h2>Обновления</h2>'+(release?'<a href="/download">Скачать LPT CLIENT '+esc(release.version)+'</a>':'Опубликованных обновлений пока нет.')+(canPublish?'<hr><h3>Опубликовать обновление</h3><form id="publish"><input name="version" placeholder="1.0.1" required><input name="file" type="file" accept=".exe" required><button>Опубликовать</button></form><p id="result"></p><script src="/publish.js"></script>':'')+'</section>'),'text/html; charset=utf-8');
+        // Existing launchers open / when a publisher explicitly clicks the management button.
+        const user=s.user;
+        if(!user||user.rank==='Игрок')return send(signedInPage,'text/html; charset=utf-8');
+        return send(html('<p>LordPrestomTEAM-LPT · '+esc(user.name)+' · '+esc(user.rank)+'</p><section><h2>Опубликовать обновление</h2><form id="publish"><input name="version" placeholder="1.0.1" required><input name="file" type="file" accept=".exe" required><button>Опубликовать</button></form><p id="result" role="status"></p><script src="/publish.js"></script></section>'),'text/html; charset=utf-8');
       }
       if(route==='GET /download'){
+        await membership(s.token);
         const release=await latest();if(!release)fail(404,'Обновлений пока нет.');
         const file=path.join(dir,release.hash+'.exe');await stat(file);
         res.setHeader('Content-Disposition','attachment; filename="LPT-Client-'+release.version+'.exe"');
         return await pipeline(createReadStream(file),res);
       }
-      if(user.rank==='Игрок')fail(403,'Для публикации нужна роль администратора или владельца.');
-      if(route==='GET /publish.js')return send("document.querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.target,b=f.querySelector('button');b.disabled=true;try{const r=await fetch('/release?v='+encodeURIComponent(f.version.value),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f.file.files[0]});document.querySelector('#result').textContent=await r.text();if(r.ok)location.reload()}catch{document.querySelector('#result').textContent='Ошибка сети'}finally{b.disabled=false}}",'text/javascript');
+      if(route==='GET /publish.js' && (!s.user || s.user.rank==='Игрок'))fail(403,'Для публикации нужна роль администратора или владельца.');
+      if(route==='GET /publish.js')return send("document.querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.target,b=f.querySelector('button');b.disabled=true;try{const r=await fetch('/release?v='+encodeURIComponent(f.version.value),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f.file.files[0]});const retry=Number(r.headers.get('Retry-After'));const message=await r.text();document.querySelector('#result').textContent=retry>0?'Discord просит подождать. Повтори публикацию через '+retry+' с. Выбранный файл сохранён в форме.':message;if(r.ok)f.reset()}catch{document.querySelector('#result').textContent='Ошибка сети'}finally{b.disabled=false}}",'text/javascript');
       if(route==='POST /release'){
         if(req.headers.origin!==origin||req.headers['content-type']!=='application/octet-stream')fail(403,'Неверный источник запроса.');
+        const uploader=await membership(s.token);
+        if(uploader.rank==='Игрок')fail(403,'Право публикации отозвано.');
         const version=u.searchParams.get('v');if(!/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version))fail(400,'Укажи версию в формате 1.0.1.');
         await mkdir(dir,{recursive:true});const tmp=path.join(dir,id()+'.tmp'),meta=tmp+'.json',hash=createHash('sha256');
         let bytes=0,first=Buffer.alloc(0);
