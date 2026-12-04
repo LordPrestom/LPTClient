@@ -30,9 +30,7 @@ function denyBanned(status=403){
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const html=body=>'<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>LPT CLIENT</title><style>body{background:#101917;color:#e7f4ee;font:17px system-ui;max-width:640px;margin:12vh auto;padding:24px}a,button{color:#95edba}section{background:#1d2b27;padding:22px;border-radius:16px}input,button{margin:8px;padding:8px;background:#13221c;color:white;border:1px solid #72877a;border-radius:7px}</style><h1>LPT CLIENT</h1>'+body+'</html>';
 
-const communityLink = '<a href="https://discord.gg/T59sCzzfQE">Вступить в Discord-сервер LPT CLIENT</a>';
-const projectLink = '<a href="https://github.com/LordPrestom/LPTClient">Проект LordPrestom на GitHub</a>';
-const homePage = html('<section><h2>Лаунчер Minecraft сообщества LPT CLIENT</h2><p>Этот сайт обслуживает вход и обновления приложения LPT CLIENT для Windows. Разработчик — команда LordPrestomTEAM.</p><p>Чтобы войти, открой LPT CLIENT на своём компьютере и выбери «Войти через Discord». Приложение покажет доступные обновления после входа.</p><p>' + communityLink + '</p>' + projectLink + '</section>');
+const homePage = html('<section><h2>Вход через Discord</h2><p>Для входа открой LPT CLIENT на компьютере.</p></section>');
 const signedInPage = html('<section><h2>Вход подтверждён</h2><p>Можно закрыть вкладку.</p></section>');
 const verificationFile = 'google6b611e116af480bb.html';
 const publisherScript = `const form = document.querySelector('#publish');
