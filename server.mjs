@@ -33,7 +33,7 @@ const html=body=>'<!doctype html><html lang="ru"><meta charset="utf-8"><meta nam
 const communityLink = '<a href="https://discord.gg/T59sCzzfQE">Вступить в Discord-сервер LPT CLIENT</a>';
 const projectLink = '<a href="https://github.com/LordPrestom/LPTClient">Проект LordPrestom на GitHub</a>';
 const homePage = html('<section><h2>Лаунчер Minecraft сообщества LPT CLIENT</h2><p>Этот сайт обслуживает вход и обновления приложения LPT CLIENT для Windows. Разработчик — команда LordPrestomTEAM.</p><p>Чтобы войти, открой LPT CLIENT на своём компьютере и выбери «Войти через Discord». Приложение покажет доступные обновления после входа.</p><p>' + communityLink + '</p>' + projectLink + '</section>');
-const signedInPage = html('<section><h2>Вход через Discord подтверждён</h2><p>Можно закрыть эту вкладку и вернуться в LPT CLIENT.</p></section>');
+const signedInPage = html('<section><h2>Вход подтверждён</h2><p>Можно закрыть вкладку.</p></section>');
 const verificationFile = 'google6b611e116af480bb.html';
 
 export function makeServer({origin,secret,storage,request=fetch}){
@@ -120,8 +120,7 @@ export function makeServer({origin,secret,storage,request=fetch}){
         if (!f.state) f.state = id();
         res.setHeader('Set-Cookie',cookie('login',f.state,300));
         const args=new URLSearchParams({client_id:'1577099138544177262',redirect_uri:origin+'/callback',response_type:'code',scope:'identify guilds.members.read',state:key,prompt:'consent'});
-        const discordUrl = 'https://discord.com/oauth2/authorize?' + args;
-        return send(html('<section><h2>Подключить Discord к LPT CLIENT</h2><p>Продолжай, только если ты сам открыл вход в лаунчере на своём компьютере. Если ссылку прислал другой человек, закрой вкладку.</p><p>На discord.com ты разрешишь лаунчеру узнать имя профиля и проверить твои роли на сервере LPT CLIENT. Так лаунчер определит, можешь ли ты играть или публиковать обновления.</p><p><a href="' + esc(discordUrl) + '">Продолжить на discord.com</a></p><p>' + communityLink + '</p>' + projectLink + '</section>'), 'text/html; charset=utf-8');
+        return redirect('https://discord.com/oauth2/authorize?' + args);
       }
       if(route==='GET /callback'){
         const key=u.searchParams.get('state'),f=flows.get(key);
