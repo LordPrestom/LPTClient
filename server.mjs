@@ -24,7 +24,10 @@ function denyBanned(status=403){
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const html=body=>'<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>LPT CLIENT</title><style>body{background:#101917;color:#e7f4ee;font:17px system-ui;max-width:640px;margin:12vh auto;padding:24px}a,button{color:#95edba}section{background:#1d2b27;padding:22px;border-radius:16px}input,button{margin:8px;padding:8px;background:#13221c;color:white;border:1px solid #72877a;border-radius:7px}</style><h1>LPT CLIENT</h1>'+body+'</html>';
 
+const projectLink = '<a href="https://github.com/LordPrestom/LPTClient">Проект LordPrestom на GitHub</a>';
+const homePage = html('<section><h2>Лаунчер Minecraft для LordPrestomTEAM-LPT</h2><p>Этот сайт обслуживает вход и обновления приложения LPT CLIENT для Windows. Разработчик — сообщество LordPrestomTEAM-LPT.</p><p>Чтобы войти, открой LPT CLIENT на своём компьютере и выбери «Войти через Discord». Приложение покажет доступные обновления после входа.</p>' + projectLink + '</section>');
 const signedInPage = html('<section><h2>Вход через Discord подтверждён</h2><p>Можно закрыть эту вкладку и вернуться в LPT CLIENT.</p></section>');
+const verificationFile = 'google6b611e116af480bb.html';
 
 export function makeServer({origin,secret,storage,request=fetch}){
   const base=new URL(origin);
@@ -95,6 +98,9 @@ export function makeServer({origin,secret,storage,request=fetch}){
     try{
       if(req.headers.host!==base.host)fail(400,'Неверный адрес сервера.');
       const u=new URL(req.url,origin),route=req.method+' '+u.pathname;
+      if (u.pathname === '/' + verificationFile && (req.method === 'GET' || req.method === 'HEAD')) {
+        return send('google-site-verification: ' + verificationFile, 'text/html; charset=utf-8');
+      }
       if(route==='GET /healthz')return json({status:'ok',revision:process.env.RENDER_GIT_COMMIT||null});
       if(route==='POST /device'){
         if(flows.size>1000)fail(429,'Повтори позже.');
@@ -103,10 +109,12 @@ export function makeServer({origin,secret,storage,request=fetch}){
       }
       if(route==='GET /login'){
         const key=u.searchParams.get('key'), f=flows.get(key);
-        if(!f||f.state||f.finished)fail(400,'Начни вход из лаунчера.');
-        f.state=id();res.setHeader('Set-Cookie',cookie('login',f.state,300));
+        if (!f || f.finished || (f.state && f.state !== cookies.login)) fail(400,'Начни вход из лаунчера.');
+        if (!f.state) f.state = id();
+        res.setHeader('Set-Cookie',cookie('login',f.state,300));
         const args=new URLSearchParams({client_id:'1577099138544177262',redirect_uri:origin+'/callback',response_type:'code',scope:'identify guilds.members.read',state:key,prompt:'consent'});
-        return redirect('https://discord.com/oauth2/authorize?'+args);
+        const discordUrl = 'https://discord.com/oauth2/authorize?' + args;
+        return send(html('<section><h2>Подключить Discord к LPT CLIENT</h2><p>Продолжай, только если ты сам открыл вход в лаунчере на своём компьютере. Если ссылку прислал другой человек, закрой вкладку.</p><p>На discord.com ты разрешишь лаунчеру узнать имя профиля и проверить твои роли на сервере LordPrestomTEAM-LPT. Так лаунчер определит, можешь ли ты играть или публиковать обновления.</p><p><a href="' + esc(discordUrl) + '">Продолжить на discord.com</a></p>' + projectLink + '</section>'), 'text/html; charset=utf-8');
       }
       if(route==='GET /callback'){
         const key=u.searchParams.get('state'),f=flows.get(key);
@@ -156,6 +164,7 @@ export function makeServer({origin,secret,storage,request=fetch}){
         return await pipeline(createReadStream(file),res);
       }
       const s=sessions.get(cookies.session);
+      if (!s && (route === 'GET /' || route === 'HEAD /')) return send(homePage, 'text/html; charset=utf-8');
       if(!s)fail(401,'Для входа открой раздел «Аккаунты» в LPT CLIENT.');
       // Login completion carries no permission. Only the device exchange grants launcher access.
       if(route==='GET /signed-in')return send(signedInPage,'text/html; charset=utf-8');
@@ -165,10 +174,18 @@ export function makeServer({origin,secret,storage,request=fetch}){
         if(!user||user.rank==='Игрок')return send(signedInPage,'text/html; charset=utf-8');
         return send(html('<p>LordPrestomTEAM-LPT · '+esc(user.name)+' · '+esc(user.rank)+'</p><section><h2>Опубликовать обновление</h2><form id="publish"><input name="version" placeholder="1.0.1" required><input name="file" type="file" accept=".exe" required><button>Опубликовать</button></form><p id="result" role="status"></p><script src="/publish.js"></script></section>'),'text/html; charset=utf-8');
       }
-      if(route==='GET /download'){
+      if(route==='GET /download' || route==='POST /download'){
+        if(req.method==='POST' && req.headers.origin!==origin)fail(403,'Неверный источник запроса.');
         await membership(s.token);
         const release=await latest();if(!release)fail(404,'Обновлений пока нет.');
-        const file=path.join(dir,release.hash+'.exe');await stat(file);
+        const file=path.join(dir,release.hash+'.exe'),info=await stat(file);
+        if(req.method==='GET'){
+          const size=(info.size / (1024 * 1024)).toLocaleString('ru-RU',{maximumFractionDigits:1});
+          return send(html('<section><h2>Обновление LPT CLIENT для Windows</h2><p>Разработчик — LordPrestomTEAM-LPT.</p><p>LPT-Client-'+esc(release.version)+'.exe · '+size+' МиБ</p><details><summary>Контрольная сумма SHA-256</summary><code style="overflow-wrap:anywhere">'+esc(release.hash)+'</code></details><form method="post" action="/download?hash='+esc(release.hash)+'"><button>Скачать .exe</button></form></section>'),'text/html; charset=utf-8');
+        }
+        if(u.searchParams.get('hash')!==release.hash)fail(409,'Вышла другая версия. Открой страницу обновления ещё раз.');
+        res.setHeader('Content-Type','application/octet-stream');
+        res.setHeader('Content-Length',String(info.size));
         res.setHeader('Content-Disposition','attachment; filename="LPT-Client-'+release.version+'.exe"');
         return await pipeline(createReadStream(file),res);
       }
@@ -176,6 +193,7 @@ export function makeServer({origin,secret,storage,request=fetch}){
       if(route==='GET /publish.js')return send("document.querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.target,b=f.querySelector('button');b.disabled=true;try{const r=await fetch('/release?v='+encodeURIComponent(f.version.value),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f.file.files[0]});const retry=Number(r.headers.get('Retry-After'));const message=await r.text();document.querySelector('#result').textContent=retry>0?'Discord просит подождать. Повтори публикацию через '+retry+' с. Выбранный файл сохранён в форме.':message;if(r.ok)f.reset()}catch{document.querySelector('#result').textContent='Ошибка сети'}finally{b.disabled=false}}",'text/javascript');
       if(route==='POST /release'){
         if(req.headers.origin!==origin||req.headers['content-type']!=='application/octet-stream')fail(403,'Неверный источник запроса.');
+        if(!s.user)fail(403,'Заверши вход в лаунчере перед публикацией.');
         const uploader=await membership(s.token);
         if(uploader.rank==='Игрок')fail(403,'Право публикации отозвано.');
         const version=u.searchParams.get('v');if(!/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version))fail(400,'Укажи версию в формате 1.0.1.');
