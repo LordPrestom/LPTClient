@@ -35,6 +35,48 @@ const projectLink = '<a href="https://github.com/LordPrestom/LPTClient">Прое
 const homePage = html('<section><h2>Лаунчер Minecraft сообщества LPT CLIENT</h2><p>Этот сайт обслуживает вход и обновления приложения LPT CLIENT для Windows. Разработчик — команда LordPrestomTEAM.</p><p>Чтобы войти, открой LPT CLIENT на своём компьютере и выбери «Войти через Discord». Приложение покажет доступные обновления после входа.</p><p>' + communityLink + '</p>' + projectLink + '</section>');
 const signedInPage = html('<section><h2>Вход подтверждён</h2><p>Можно закрыть вкладку.</p></section>');
 const verificationFile = 'google6b611e116af480bb.html';
+const publisherScript = `const form = document.querySelector('#publish');
+const button = form.querySelector('button');
+const result = document.querySelector('#result');
+
+function waitToRetry(seconds) {
+  const until = Date.now() + seconds * 1000;
+  function update() {
+    const left = Math.ceil((until - Date.now()) / 1000);
+    if (left > 0) {
+      result.textContent = 'Discord временно отложил проверку роли. Повторить публикацию можно через ' + left + ' с. Файл уже выбран.';
+      setTimeout(update, 1000);
+      return;
+    }
+    result.textContent = 'Можно снова нажать «Опубликовать». Файл уже выбран.';
+    button.disabled = false;
+  }
+  update();
+}
+
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (button.disabled) return;
+  button.disabled = true;
+  result.textContent = 'Отправляем обновление…';
+  try {
+    const response = await fetch('/release?v=' + encodeURIComponent(form.elements.version.value), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/octet-stream'},
+      body: form.elements.file.files[0]
+    });
+    const retry = Number(response.headers.get('Retry-After'));
+    if (response.status === 503 && Number.isFinite(retry) && retry > 0) {
+      waitToRetry(retry);
+      return;
+    }
+    result.textContent = await response.text();
+    if (response.ok) form.reset();
+  } catch {
+    result.textContent = 'Соединение прервалось. Проверь статус обновления перед повторной отправкой.';
+  }
+  button.disabled = false;
+});`;
 
 export function makeServer({origin,secret,storage,request=fetch}){
   const base=new URL(origin);
@@ -84,13 +126,26 @@ export function makeServer({origin,secret,storage,request=fetch}){
     if(!rank)fail(403,'Для входа в LPT CLIENT нужна роль игрока, админа, техадмина или овнера на новом Discord-сервере.');
     return {rank,name:member.user?.global_name||member.user?.username||member.nick||'Участник'};
   }
-  function membership(token){
+  function checkCooldown(token){
     const until=Math.max(sharedRetryAt,memberCooldowns.get(token)?.until||0);
-    if(until>Date.now())return Promise.reject(memberDelay(until));
+    if(until>Date.now())throw memberDelay(until);
+  }
+  function membership(token){
+    checkCooldown(token);
     if(!memberRequests.has(token)){
       memberRequests.set(token,readMember(token).finally(()=>memberRequests.delete(token)));
     }
     return memberRequests.get(token);
+  }
+  async function refreshUser(session){
+    try{
+      session.user=await membership(session.token);
+      session.verifiedAt=Date.now();
+      return session.user;
+    }catch(e){
+      if(e.status===401||e.status===403)session.user=null;
+      throw e;
+    }
   }
   async function latest(){try{return JSON.parse(await readFile(manifest,'utf8'));}catch(e){if(e.code==='ENOENT')return null;throw e;}}
   return http.createServer(async(req,res)=>{
@@ -147,8 +202,9 @@ export function makeServer({origin,secret,storage,request=fetch}){
         catch(e){if(e.retryAt)return json({waiting:true});throw e;}
         if(flows.get(key)!==f||f.until<=Date.now())fail(403,'Начни вход из лаунчера ещё раз.');
         browserSession.user=user;
+        browserSession.verifiedAt=Date.now();
         const downloadKey=id();
-        downloadSessions.set(downloadKey,{token:browserSession.token,until:browserSession.tokenUntil});
+        downloadSessions.set(downloadKey,{session:browserSession,until:browserSession.tokenUntil});
         flows.delete(key);
         // Older launchers accept only Игрок, Админ and Овнер in the rank field.
         return json({...user,rank:user.rank==='Тех.админ'?'Админ':user.rank,displayRank:user.rank,downloadKey});
@@ -157,7 +213,7 @@ export function makeServer({origin,secret,storage,request=fetch}){
         const bearer=req.headers.authorization||'';
         const desktop=bearer.startsWith('Bearer ')?downloadSessions.get(bearer.slice(7)):null;
         if(!desktop)fail(401,'Сеанс истёк. Войди через Discord ещё раз.');
-        try{await membership(desktop.token);}
+        try{await refreshUser(desktop.session);}
         catch(e){
           if(e.status===401||e.status===403)downloadSessions.delete(bearer.slice(7));
           // Older launchers return to sign-in on a 401 from their update check.
@@ -178,7 +234,7 @@ export function makeServer({origin,secret,storage,request=fetch}){
       if(route==='GET /signed-in')return send(signedInPage,'text/html; charset=utf-8');
       if(route==='GET /'){
         // Existing launchers open / when a publisher explicitly clicks the management button.
-        const user=s.user && await membership(s.token);
+        const user=s.user;
         if(!canPublishRelease(user?.rank))return send(signedInPage,'text/html; charset=utf-8');
         return send(html('<p>LPT CLIENT · '+esc(user.name)+' · '+esc(user.rank)+'</p><section><h2>Опубликовать обновление</h2><form id="publish"><input name="version" placeholder="1.0.1" required><input name="file" type="file" accept=".exe" required><button>Опубликовать</button></form><p id="result" role="status"></p><script src="/publish.js"></script></section>'),'text/html; charset=utf-8');
       }
@@ -197,20 +253,23 @@ export function makeServer({origin,secret,storage,request=fetch}){
         res.setHeader('Content-Disposition','attachment; filename="LPT-Client-'+release.version+'.exe"');
         return await pipeline(createReadStream(file),res);
       }
-      if(route==='GET /publish.js' && (!s.user || !canPublishRelease((await membership(s.token)).rank)))fail(403,'Для публикации нужна роль админа, техадмина или овнера.');
-      if(route==='GET /publish.js')return send("document.querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.target,b=f.querySelector('button');b.disabled=true;try{const r=await fetch('/release?v='+encodeURIComponent(f.version.value),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f.file.files[0]});const retry=Number(r.headers.get('Retry-After'));const message=await r.text();document.querySelector('#result').textContent=retry>0?'Discord просит подождать. Повтори публикацию через '+retry+' с. Выбранный файл сохранён в форме.':message;if(r.ok)f.reset()}catch{document.querySelector('#result').textContent='Ошибка сети'}finally{b.disabled=false}}",'text/javascript');
+      if(route==='GET /publish.js'){
+        if(!canPublishRelease(s.user?.rank))fail(403,'Для публикации нужна роль админа, техадмина или овнера.');
+        return send(publisherScript,'text/javascript; charset=utf-8');
+      }
       if(route==='POST /release'){
         if(req.headers.origin!==origin||req.headers['content-type']!=='application/octet-stream')fail(403,'Неверный источник запроса.');
         if(!s.user)fail(403,'Заверши вход в лаунчере перед публикацией.');
-        const uploader=await membership(s.token);
-        if(!canPublishRelease(uploader.rank))fail(403,'Право публикации отозвано.');
+        if(!canPublishRelease(s.user.rank))fail(403,'Право публикации отозвано.');
+        checkCooldown(s.token);
+        if(now-s.verifiedAt>60000 && !canPublishRelease((await refreshUser(s)).rank))fail(403,'Право публикации отозвано.');
         const version=u.searchParams.get('v');if(!/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version))fail(400,'Укажи версию в формате 1.0.1.');
         await mkdir(dir,{recursive:true});const tmp=path.join(dir,id()+'.tmp'),meta=tmp+'.json',hash=createHash('sha256');
         let bytes=0,first=Buffer.alloc(0);
         try{
           await pipeline(req,new Transform({transform(chunk,enc,cb){bytes+=chunk.length;if(bytes>160*1024*1024)return cb(Object.assign(Error('Слишком большой файл'),{status:413}));if(first.length<2)first=Buffer.concat([first,chunk.subarray(0,2-first.length)]);hash.update(chunk);cb(null,chunk);}}),createWriteStream(tmp,{flags:'wx'}));
           if(first.toString()!=='MZ')fail(400,'Выбери Windows EXE.');
-          if(!canPublishRelease((await membership(s.token)).rank))fail(403,'Право публикации отозвано.');
+          if(!canPublishRelease((await refreshUser(s)).rank))fail(403,'Право публикации отозвано.');
           const digest=hash.digest('hex');await rename(tmp,path.join(dir,digest+'.exe'));
           await writeFile(meta,JSON.stringify({version,hash:digest}));await rename(meta,manifest);
           return send('Обновление опубликовано.');
