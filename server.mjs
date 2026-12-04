@@ -7,25 +7,32 @@ import {pipeline} from 'node:stream/promises';
 import {Transform} from 'node:stream';
 import {fileURLToPath} from 'node:url';
 
-export const guild='1449097340807024784', owner='1449151640505421875', admin='1449097691920334990', participant='1449097916655472660';
-export const ban='1577873727381839942';
+export const guild = '1578363180357517514';
+export const participant = '1578363762702811196';
+export const admin = '1578363938196946945';
+export const techAdmin = '1578363941384364112';
+export const owner = '1578363935621644358';
+export const ban = '1578453149750923425';
 const hasBan=member=>Array.isArray(member?.roles)&&member.roles.includes(ban);
 export function role(member){
   if(!Array.isArray(member?.roles) || member.pending || hasBan(member)) return null;
   if(member.roles.includes(owner)) return 'Овнер';
+  if(member.roles.includes(techAdmin)) return 'Тех.админ';
   if(member.roles.includes(admin)) return 'Админ';
   return member.roles.includes(participant) ? 'Игрок' : null;
 }
+const canPublishRelease = rank => ['Овнер', 'Тех.админ', 'Админ'].includes(rank);
 const id=()=>randomBytes(32).toString('hex');
 function fail(status,message){throw Object.assign(Error(message),{status});}
 function denyBanned(status=403){
-  throw Object.assign(Error('Доступ к LPT CLIENT заблокирован ролью «Бан» на сервере LordPrestomTEAM-LPT.'),{status,reason:'banned'});
+  throw Object.assign(Error('Доступ к LPT CLIENT заблокирован ролью «Бан» на Discord-сервере LPT CLIENT.'),{status,reason:'banned'});
 }
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const html=body=>'<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>LPT CLIENT</title><style>body{background:#101917;color:#e7f4ee;font:17px system-ui;max-width:640px;margin:12vh auto;padding:24px}a,button{color:#95edba}section{background:#1d2b27;padding:22px;border-radius:16px}input,button{margin:8px;padding:8px;background:#13221c;color:white;border:1px solid #72877a;border-radius:7px}</style><h1>LPT CLIENT</h1>'+body+'</html>';
 
+const communityLink = '<a href="https://discord.gg/T59sCzzfQE">Вступить в Discord-сервер LPT CLIENT</a>';
 const projectLink = '<a href="https://github.com/LordPrestom/LPTClient">Проект LordPrestom на GitHub</a>';
-const homePage = html('<section><h2>Лаунчер Minecraft для LordPrestomTEAM-LPT</h2><p>Этот сайт обслуживает вход и обновления приложения LPT CLIENT для Windows. Разработчик — сообщество LordPrestomTEAM-LPT.</p><p>Чтобы войти, открой LPT CLIENT на своём компьютере и выбери «Войти через Discord». Приложение покажет доступные обновления после входа.</p>' + projectLink + '</section>');
+const homePage = html('<section><h2>Лаунчер Minecraft сообщества LPT CLIENT</h2><p>Этот сайт обслуживает вход и обновления приложения LPT CLIENT для Windows. Разработчик — команда LordPrestomTEAM.</p><p>Чтобы войти, открой LPT CLIENT на своём компьютере и выбери «Войти через Discord». Приложение покажет доступные обновления после входа.</p><p>' + communityLink + '</p>' + projectLink + '</section>');
 const signedInPage = html('<section><h2>Вход через Discord подтверждён</h2><p>Можно закрыть эту вкладку и вернуться в LPT CLIENT.</p></section>');
 const verificationFile = 'google6b611e116af480bb.html';
 
@@ -66,15 +73,15 @@ export function makeServer({origin,secret,storage,request=fetch}){
       console.warn('Discord membership returned HTTP',res.status);
       postpone(token,5);
     }
-    if([403,404].includes(res.status))fail(403,'Вход доступен участникам LordPrestomTEAM-LPT.');
+    if([403,404].includes(res.status))fail(403,'Вход доступен участникам Discord-сервера LPT CLIENT.');
     if(res.status===401)fail(401,'Войди в Discord ещё раз.');
     if(!res.ok)fail(502,'Discord отклонил запрос ролей (HTTP '+res.status+').');
     let member;
     try{member=await res.json();}catch{postpone(token,5);}
     const rank=role(member);
     if(!rank&&hasBan(member))denyBanned();
-    if(member?.pending)fail(403,'Заверши вступление в LordPrestomTEAM-LPT.');
-    if(!rank)fail(403,'Для входа нужна роль «Участник», «Админ» или «Овнер» в LordPrestomTEAM-LPT.');
+    if(member?.pending)fail(403,'Заверши вступление в Discord-сервер LPT CLIENT.');
+    if(!rank)fail(403,'Для входа в LPT CLIENT нужна роль игрока, админа, техадмина или овнера на новом Discord-сервере.');
     return {rank,name:member.user?.global_name||member.user?.username||member.nick||'Участник'};
   }
   function membership(token){
@@ -114,7 +121,7 @@ export function makeServer({origin,secret,storage,request=fetch}){
         res.setHeader('Set-Cookie',cookie('login',f.state,300));
         const args=new URLSearchParams({client_id:'1577099138544177262',redirect_uri:origin+'/callback',response_type:'code',scope:'identify guilds.members.read',state:key,prompt:'consent'});
         const discordUrl = 'https://discord.com/oauth2/authorize?' + args;
-        return send(html('<section><h2>Подключить Discord к LPT CLIENT</h2><p>Продолжай, только если ты сам открыл вход в лаунчере на своём компьютере. Если ссылку прислал другой человек, закрой вкладку.</p><p>На discord.com ты разрешишь лаунчеру узнать имя профиля и проверить твои роли на сервере LordPrestomTEAM-LPT. Так лаунчер определит, можешь ли ты играть или публиковать обновления.</p><p><a href="' + esc(discordUrl) + '">Продолжить на discord.com</a></p>' + projectLink + '</section>'), 'text/html; charset=utf-8');
+        return send(html('<section><h2>Подключить Discord к LPT CLIENT</h2><p>Продолжай, только если ты сам открыл вход в лаунчере на своём компьютере. Если ссылку прислал другой человек, закрой вкладку.</p><p>На discord.com ты разрешишь лаунчеру узнать имя профиля и проверить твои роли на сервере LPT CLIENT. Так лаунчер определит, можешь ли ты играть или публиковать обновления.</p><p><a href="' + esc(discordUrl) + '">Продолжить на discord.com</a></p><p>' + communityLink + '</p>' + projectLink + '</section>'), 'text/html; charset=utf-8');
       }
       if(route==='GET /callback'){
         const key=u.searchParams.get('state'),f=flows.get(key);
@@ -143,7 +150,9 @@ export function makeServer({origin,secret,storage,request=fetch}){
         browserSession.user=user;
         const downloadKey=id();
         downloadSessions.set(downloadKey,{token:browserSession.token,until:browserSession.tokenUntil});
-        flows.delete(key);return json({...user,downloadKey});
+        flows.delete(key);
+        // Older launchers accept only Игрок, Админ and Овнер in the rank field.
+        return json({...user,rank:user.rank==='Тех.админ'?'Админ':user.rank,displayRank:user.rank,downloadKey});
       }
       if(route==='GET /desktop/latest'||route==='GET /desktop/download'){
         const bearer=req.headers.authorization||'';
@@ -170,9 +179,9 @@ export function makeServer({origin,secret,storage,request=fetch}){
       if(route==='GET /signed-in')return send(signedInPage,'text/html; charset=utf-8');
       if(route==='GET /'){
         // Existing launchers open / when a publisher explicitly clicks the management button.
-        const user=s.user;
-        if(!user||user.rank==='Игрок')return send(signedInPage,'text/html; charset=utf-8');
-        return send(html('<p>LordPrestomTEAM-LPT · '+esc(user.name)+' · '+esc(user.rank)+'</p><section><h2>Опубликовать обновление</h2><form id="publish"><input name="version" placeholder="1.0.1" required><input name="file" type="file" accept=".exe" required><button>Опубликовать</button></form><p id="result" role="status"></p><script src="/publish.js"></script></section>'),'text/html; charset=utf-8');
+        const user=s.user && await membership(s.token);
+        if(!canPublishRelease(user?.rank))return send(signedInPage,'text/html; charset=utf-8');
+        return send(html('<p>LPT CLIENT · '+esc(user.name)+' · '+esc(user.rank)+'</p><section><h2>Опубликовать обновление</h2><form id="publish"><input name="version" placeholder="1.0.1" required><input name="file" type="file" accept=".exe" required><button>Опубликовать</button></form><p id="result" role="status"></p><script src="/publish.js"></script></section>'),'text/html; charset=utf-8');
       }
       if(route==='GET /download' || route==='POST /download'){
         if(req.method==='POST' && req.headers.origin!==origin)fail(403,'Неверный источник запроса.');
@@ -181,7 +190,7 @@ export function makeServer({origin,secret,storage,request=fetch}){
         const file=path.join(dir,release.hash+'.exe'),info=await stat(file);
         if(req.method==='GET'){
           const size=(info.size / (1024 * 1024)).toLocaleString('ru-RU',{maximumFractionDigits:1});
-          return send(html('<section><h2>Обновление LPT CLIENT для Windows</h2><p>Разработчик — LordPrestomTEAM-LPT.</p><p>LPT-Client-'+esc(release.version)+'.exe · '+size+' МиБ</p><details><summary>Контрольная сумма SHA-256</summary><code style="overflow-wrap:anywhere">'+esc(release.hash)+'</code></details><form method="post" action="/download?hash='+esc(release.hash)+'"><button>Скачать .exe</button></form></section>'),'text/html; charset=utf-8');
+          return send(html('<section><h2>Обновление LPT CLIENT для Windows</h2><p>Разработчик — команда LordPrestomTEAM.</p><p>LPT-Client-'+esc(release.version)+'.exe · '+size+' МиБ</p><details><summary>Контрольная сумма SHA-256</summary><code style="overflow-wrap:anywhere">'+esc(release.hash)+'</code></details><form method="post" action="/download?hash='+esc(release.hash)+'"><button>Скачать .exe</button></form></section>'),'text/html; charset=utf-8');
         }
         if(u.searchParams.get('hash')!==release.hash)fail(409,'Вышла другая версия. Открой страницу обновления ещё раз.');
         res.setHeader('Content-Type','application/octet-stream');
@@ -189,20 +198,20 @@ export function makeServer({origin,secret,storage,request=fetch}){
         res.setHeader('Content-Disposition','attachment; filename="LPT-Client-'+release.version+'.exe"');
         return await pipeline(createReadStream(file),res);
       }
-      if(route==='GET /publish.js' && (!s.user || s.user.rank==='Игрок'))fail(403,'Для публикации нужна роль администратора или владельца.');
+      if(route==='GET /publish.js' && (!s.user || !canPublishRelease((await membership(s.token)).rank)))fail(403,'Для публикации нужна роль админа, техадмина или овнера.');
       if(route==='GET /publish.js')return send("document.querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.target,b=f.querySelector('button');b.disabled=true;try{const r=await fetch('/release?v='+encodeURIComponent(f.version.value),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f.file.files[0]});const retry=Number(r.headers.get('Retry-After'));const message=await r.text();document.querySelector('#result').textContent=retry>0?'Discord просит подождать. Повтори публикацию через '+retry+' с. Выбранный файл сохранён в форме.':message;if(r.ok)f.reset()}catch{document.querySelector('#result').textContent='Ошибка сети'}finally{b.disabled=false}}",'text/javascript');
       if(route==='POST /release'){
         if(req.headers.origin!==origin||req.headers['content-type']!=='application/octet-stream')fail(403,'Неверный источник запроса.');
         if(!s.user)fail(403,'Заверши вход в лаунчере перед публикацией.');
         const uploader=await membership(s.token);
-        if(uploader.rank==='Игрок')fail(403,'Право публикации отозвано.');
+        if(!canPublishRelease(uploader.rank))fail(403,'Право публикации отозвано.');
         const version=u.searchParams.get('v');if(!/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version))fail(400,'Укажи версию в формате 1.0.1.');
         await mkdir(dir,{recursive:true});const tmp=path.join(dir,id()+'.tmp'),meta=tmp+'.json',hash=createHash('sha256');
         let bytes=0,first=Buffer.alloc(0);
         try{
           await pipeline(req,new Transform({transform(chunk,enc,cb){bytes+=chunk.length;if(bytes>160*1024*1024)return cb(Object.assign(Error('Слишком большой файл'),{status:413}));if(first.length<2)first=Buffer.concat([first,chunk.subarray(0,2-first.length)]);hash.update(chunk);cb(null,chunk);}}),createWriteStream(tmp,{flags:'wx'}));
           if(first.toString()!=='MZ')fail(400,'Выбери Windows EXE.');
-          if((await membership(s.token)).rank==='Игрок')fail(403,'Право публикации отозвано.');
+          if(!canPublishRelease((await membership(s.token)).rank))fail(403,'Право публикации отозвано.');
           const digest=hash.digest('hex');await rename(tmp,path.join(dir,digest+'.exe'));
           await writeFile(meta,JSON.stringify({version,hash:digest}));await rename(meta,manifest);
           return send('Обновление опубликовано.');
