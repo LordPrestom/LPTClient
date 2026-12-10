@@ -1,7 +1,7 @@
 import http from 'node:http';
-import {randomBytes, createHash} from 'node:crypto';
+import {randomBytes, createHash, createVerify, createPublicKey} from 'node:crypto';
 import {createReadStream,createWriteStream} from 'node:fs';
-import {mkdir,rename,unlink,readFile,writeFile,stat} from 'node:fs/promises';
+import {mkdir,rename,unlink,readFile,writeFile,stat,open} from 'node:fs/promises';
 import path from 'node:path';
 import {pipeline} from 'node:stream/promises';
 import {Transform} from 'node:stream';
@@ -30,26 +30,19 @@ function denyBanned(status=403){
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const html=body=>'<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>LPT CLIENT</title><style>body{background:#101917;color:#e7f4ee;font:17px system-ui;max-width:640px;margin:12vh auto;padding:24px}a,button{color:#95edba}section{background:#1d2b27;padding:22px;border-radius:16px}input,button{margin:8px;padding:8px;background:#13221c;color:white;border:1px solid #72877a;border-radius:7px}</style><h1>LPT CLIENT</h1>'+body+'</html>';
 
-const homePage = html('<section><h2>Вход через Discord</h2><p>Для входа открой LPT CLIENT на компьютере.</p></section>');
+const homePage = html('<section><h2>Вход в LPT CLIENT</h2><p>Для входа открой LPT CLIENT на компьютере.</p></section>');
 const signedInPage = html('<section><h2>Вход подтверждён</h2><p>Можно закрыть вкладку.</p></section>');
 const verificationFile = 'google6b611e116af480bb.html';
 const publisherScript = `const form = document.querySelector('#publish');
 const button = form.querySelector('button');
 const result = document.querySelector('#result');
 
-function waitToRetry(seconds) {
-  const until = Date.now() + seconds * 1000;
-  function update() {
-    const left = Math.ceil((until - Date.now()) / 1000);
-    if (left > 0) {
-      result.textContent = 'Discord временно отложил проверку роли. Повторить публикацию можно через ' + left + ' с. Файл уже выбран.';
-      setTimeout(update, 1000);
-      return;
-    }
-    result.textContent = 'Можно снова нажать «Опубликовать». Файл уже выбран.';
-    button.disabled = false;
+async function waitForDiscord(seconds) {
+  const until=Date.now()+seconds*1000;
+  while(Date.now()<until){
+    result.textContent='Файл загружен. Автоматически повторим проверку Discord через '+Math.ceil((until-Date.now())/1000)+' с.';
+    await new Promise(done=>setTimeout(done,Math.min(1000,until-Date.now())));
   }
-  update();
 }
 
 form.addEventListener('submit', async event => {
@@ -58,25 +51,69 @@ form.addEventListener('submit', async event => {
   button.disabled = true;
   result.textContent = 'Отправляем обновление…';
   try {
-    const response = await fetch('/release?v=' + encodeURIComponent(form.elements.version.value), {
+    const upload = await fetch('/release/prepare?v=' + encodeURIComponent(form.elements.version.value), {
       method: 'POST',
       headers: {'Content-Type': 'application/octet-stream'},
       body: form.elements.file.files[0]
     });
-    const retry = Number(response.headers.get('Retry-After'));
-    if (response.status === 503 && Number.isFinite(retry) && retry > 0) {
-      waitToRetry(retry);
-      return;
+    if(!upload.ok)throw Error(await upload.text());
+    const {ticket}=await upload.json();
+    for(;;){
+      result.textContent='Проверяем право публикации…';
+      const response=await fetch('/release/confirm?id='+encodeURIComponent(ticket),{method:'POST'});
+      const retry=Number(response.headers.get('Retry-After'));
+      if(response.status===503 && Number.isFinite(retry) && retry>0){await waitForDiscord(retry);continue;}
+      if(!response.ok)throw Error(await response.text());
+      result.textContent=await response.text();
+      form.reset();
+      break;
     }
-    result.textContent = await response.text();
-    if (response.ok) form.reset();
-  } catch {
-    result.textContent = 'Соединение прервалось. Проверь статус обновления перед повторной отправкой.';
+  } catch(error) {
+    result.textContent = error instanceof TypeError?'Соединение прервалось. Проверь связь и попробуй снова.':error.message;
   }
   button.disabled = false;
 });`;
 
-export function makeServer({origin,secret,storage,request=fetch}){
+const releaseKey=createPublicKey({format:'jwk',key:{kty:'RSA',e:'AQAB',n:'sbVPizVtpsLCUPU-dQMysxUzMtMxc31KXIlsBj0CLlxwph4Ixd3S2l_vPRsbw51SsXl8IjGByahg2zjYWqJhxydyCFXXLPZS-42Lp_-K4US4gIcgCb7O8E_qa6uOnLd62BWWx9tUpPToq3vKwg-ypSX-wFvSSUbgbvVdpm2JLJtOvAzYZd2C1bm102tdxuWW4wREPK9spREzsG7LEuHQclBjDiURamNg6lEmViAizBV3QJn9fTZLJiIC5i3TOC3fECXy4ocNFCkc9TxlIbMcyjYTGlICQPI30LzwfIZQ6ZSbVPtwq6R5jqzED-x9-G67Gn-5D9YpNyLcc03BEyBzanjMI7btCIunQpe1rTEXu_8u_Y7TvupkCHp_hIdJXJ1HWWhfRAUZr4smQaO2SCbFqAPYw4qev1ULIqvB0DUP3-KTOETNFBQDcm_Y8OANvkCfw8A0FbZjT1r9Pyx056TbZ9NhZuz0_LYQOW60OqbNrkoOOm2hUsfMjpXq44hQ0I_R'}});
+const historical=new Map([
+  ['1.0.1','902c642245de42055dd29474ef382d8eb423287aaa1ad66d858611f68c637577'],
+  ['1.0.2','f036ea7bb51c27eb6a692e64d298cfacfd33b2ba67f5b71ea6031af4ddeffc37'],
+  ['1.0.3','ddf4c0c02a560a672607b47b877c6cc38b4ef596c14a07ac25b53aa475c6b3d7'],
+  ['1.0.4','4671ddbe5b89e14c6aab8f816e5f8ec48eb283e9db1f468ea369e7668008f778']
+]);
+export async function verifyPackage(file){
+  if(historical.get(file.version)===file.hash)return;
+  const invalid=()=>fail(400,'Выбери официальную сборку LPT CLIENT и укажи её версию.');
+  const handle=await open(file.path,'r');
+  try{
+    const size=(await handle.stat()).size;
+    const read=async(offset,length)=>{
+      if(offset<0||offset+length>size)invalid();
+      const bytes=Buffer.alloc(length);
+      if((await handle.read(bytes,0,length,offset)).bytesRead!==length)invalid();
+      return bytes;
+    };
+    const pe=(await read(60,4)).readUInt32LE(),head=await read(pe,176);
+    if(pe<64||head.readUInt32LE()!==0x4550||head.readUInt16LE(24)!==0x20b)invalid();
+    const cert=head.readUInt32LE(168),certSize=head.readUInt32LE(172),end=cert||size;
+    if(cert?(cert%8!==0||certSize<8||cert+certSize!==size):certSize!==0)invalid();
+    if(end-408<pe+176)invalid();
+    const trailer=await read(end-408,408);
+    if(trailer.toString('ascii',392)!=='LPT.UPDATE.SIG01'||trailer.readUInt16LE(6)!==0||
+      [0,2,4].map(i=>trailer.readUInt16LE(i)).join('.')!==file.version)invalid();
+    const verifier=createVerify('SHA256');
+    let offset=0;
+    for await(const block of createReadStream(file.path,{end:end-401})){
+      for(const [start,len] of [[pe+88,4],[pe+168,8]]){
+        const a=Math.max(0,start-offset),b=Math.min(block.length,start+len-offset);
+        if(a<b)block.fill(0,a,b);
+      }
+      verifier.update(block);offset+=block.length;
+    }
+    if(!verifier.verify(releaseKey,trailer.subarray(8,392)))invalid();
+  }finally{await handle.close();}
+}
+export function makeServer({origin,secret,storage,request=fetch,validatePackage=verifyPackage}){
   const base=new URL(origin);
   const local=base.hostname==='127.0.0.1'||base.hostname==='localhost';
   if(base.origin!==origin||(!local&&base.protocol!=='https:')||!secret)throw Error('Проверь PUBLIC_ORIGIN и DISCORD_CLIENT_SECRET');
@@ -84,7 +121,27 @@ export function makeServer({origin,secret,storage,request=fetch}){
   const flows=new Map(),sessions=new Map(),downloadSessions=new Map();
   const dir=path.resolve(storage), manifest=path.join(dir,'latest.json');
   const memberRequests=new Map(), memberCooldowns=new Map();
+  const releaseListeners=new Set();
+  let writingManifest=Promise.resolve();
   let sharedRetryAt=0;
+
+  async function websiteAccess(bearer){
+    let response;
+    try{
+      response=await request('https://lptclient-online.workspace-964975.chatgpt.site/api/launcher/session',{
+        headers:{Authorization:bearer},redirect:'error',signal:AbortSignal.timeout(10000)
+      });
+    }catch{fail(503,'Сайт аккаунтов временно недоступен.');}
+    if(response.status===403)denyBanned();
+    if(response.status===401)fail(401,'Войди через сайт LPT ещё раз.');
+    if(!response.ok)fail(503,'Не удалось проверить аккаунт LPT.');
+    const profile=await response.json();
+    if(!profile||typeof profile.login!=='string'||!Number.isSafeInteger(profile.expires))
+      fail(503,'Сайт вернул некорректное подтверждение.');
+    const until=profile.expires*1000;
+    if(until<=Date.now())fail(401,'Сеанс LPT истёк.');
+    return {until,session:{user:{name:profile.login}}};
+  }
 
   function postpone(token,seconds,shared=false){
     const until=Date.now()+Math.ceil(seconds*1000);
@@ -146,6 +203,43 @@ export function makeServer({origin,secret,storage,request=fetch}){
     }
   }
   async function latest(){try{return JSON.parse(await readFile(manifest,'utf8'));}catch(e){if(e.code==='ENOENT')return null;throw e;}}
+  async function watchRelease(res,known){
+    // Subscribe before reading the manifest so a concurrent publish cannot be missed.
+    let wake;
+    const changed=new Promise(done=>{wake=done;});
+    releaseListeners.add(wake);
+    res.once('close',wake);
+    const timer=setTimeout(wake,25000);
+    try{
+      let release=await latest();
+      if((release?.hash||'')===known && !res.destroyed){await changed;release=await latest();}
+      return release;
+    }finally{clearTimeout(timer);releaseListeners.delete(wake);res.off('close',wake);}
+  }
+  async function commitRelease(s,file){
+    if(!canPublishRelease((await refreshUser(s)).rank))fail(403,'Право публикации отозвано.');
+    const write=writingManifest.then(async()=>{
+      if(s.until<=Date.now())fail(401,'Войди через Discord ещё раз.');
+      if(!canPublishRelease(s.user?.rank))fail(403,'Право публикации отозвано.');
+      const current=await latest();
+      if(current){
+        if(current.version===file.version&&current.hash===file.hash)return;
+        const old=current.version.split('.').map(Number);
+        const order=file.version.split('.').map((n,i)=>Number(n)-old[i]).find(d=>d!==0);
+        if(!(order>0))fail(409,'Уже опубликована эта или более новая версия.');
+      }
+      const meta=file.path+'.json',destination=path.join(dir,file.hash+'.exe');
+      try{
+        await writeFile(meta,JSON.stringify({version:file.version,hash:file.hash}));
+        try{await rename(file.path,destination);}
+        catch(e){if(e.code!=='ENOENT'||!(await stat(destination)).isFile())throw e;}
+        await rename(meta,manifest);
+        for(const notify of releaseListeners)notify();
+      }finally{await unlink(meta).catch(()=>{});}
+    });
+    writingManifest=write.catch(()=>{});
+    return write;
+  }
   return http.createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'");
@@ -161,7 +255,7 @@ export function makeServer({origin,secret,storage,request=fetch}){
       if (u.pathname === '/' + verificationFile && (req.method === 'GET' || req.method === 'HEAD')) {
         return send('google-site-verification: ' + verificationFile, 'text/html; charset=utf-8');
       }
-      if(route==='GET /healthz')return json({status:'ok',revision:process.env.RENDER_GIT_COMMIT||null});
+      if(route==='GET /healthz')return json({status:'ok',revision:process.env.RENDER_GIT_COMMIT||null,updateNotifications:'watch',launcherAccounts:true});
       if(route==='POST /device'){
         if(flows.size>1000)fail(429,'Повтори позже.');
         const key=id(),proof=id();flows.set(key,{proof,until:now+300000});
@@ -207,16 +301,28 @@ export function makeServer({origin,secret,storage,request=fetch}){
         // Older launchers accept only Игрок, Админ and Овнер in the rank field.
         return json({...user,rank:user.rank==='Тех.админ'?'Админ':user.rank,displayRank:user.rank,downloadKey});
       }
-      if(route==='GET /desktop/latest'||route==='GET /desktop/download'){
+      if(route==='GET /desktop/latest'||route==='GET /desktop/download'||route==='GET /desktop/watch'){
         const bearer=req.headers.authorization||'';
-        const desktop=bearer.startsWith('Bearer ')?downloadSessions.get(bearer.slice(7)):null;
+        const website=/^Bearer lpt1\.[a-f0-9]{64}$/.test(bearer);
+        const desktop=website?await websiteAccess(bearer):downloadSessions.get(bearer.startsWith('Bearer ')?bearer.slice(7):'');
         if(!desktop)fail(401,'Сеанс истёк. Войди через Discord ещё раз.');
-        try{await refreshUser(desktop.session);}
+        try{
+          if(!website&&(route!=='GET /desktop/watch'||!desktop.session.user||now-desktop.session.verifiedAt>=30000))
+            await refreshUser(desktop.session);
+        }
         catch(e){
           if(e.status===401||e.status===403)downloadSessions.delete(bearer.slice(7));
           // Older launchers return to sign-in on a 401 from their update check.
           if(route==='GET /desktop/latest'&&e.reason==='banned')denyBanned(401);
           throw e;
+        }
+        if(route==='GET /desktop/watch'){
+          const release=await watchRelease(res,u.searchParams.get('hash')||'');
+          if(!res.destroyed){
+            if(desktop.until<=Date.now()||!desktop.session.user)fail(401,'Подтверди доступ в лаунчере ещё раз.');
+            return json({release});
+          }
+          return;
         }
         const release=await latest();
         if(route==='GET /desktop/latest')return json({release});
@@ -255,23 +361,46 @@ export function makeServer({origin,secret,storage,request=fetch}){
         if(!canPublishRelease(s.user?.rank))fail(403,'Для публикации нужна роль админа, техадмина или овнера.');
         return send(publisherScript,'text/javascript; charset=utf-8');
       }
-      if(route==='POST /release'){
-        if(req.headers.origin!==origin||req.headers['content-type']!=='application/octet-stream')fail(403,'Неверный источник запроса.');
+      if(route==='POST /release'||route==='POST /release/prepare'||route==='POST /release/confirm'){
+        if(req.headers.origin!==origin)fail(403,'Неверный источник запроса.');
         if(!s.user)fail(403,'Заверши вход в лаунчере перед публикацией.');
         if(!canPublishRelease(s.user.rank))fail(403,'Право публикации отозвано.');
-        checkCooldown(s.token);
-        if(now-s.verifiedAt>60000 && !canPublishRelease((await refreshUser(s)).rank))fail(403,'Право публикации отозвано.');
+        if(route==='POST /release/confirm'){
+          const file=s.pending;
+          if(!file||file.ticket!==u.searchParams.get('id'))fail(409,'Срок хранения файла истёк. Выбери файл ещё раз.');
+          if(!file.commit)file.commit=commitRelease(s,file).catch(e=>{file.commit=null;throw e;});
+          await file.commit;
+          return send('Успешно! Версия '+file.version+' опубликована.');
+        }
+        if(req.headers['content-type']!=='application/octet-stream')fail(415,'Ожидается файл обновления.');
+        if(s.uploading)fail(409,'Другая загрузка ещё выполняется.');
+        if(route==='POST /release')checkCooldown(s.token);
         const version=u.searchParams.get('v');if(!/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version))fail(400,'Укажи версию в формате 1.0.1.');
-        await mkdir(dir,{recursive:true});const tmp=path.join(dir,id()+'.tmp'),meta=tmp+'.json',hash=createHash('sha256');
+        const tmp=path.join(dir,id()+'.tmp'),hash=createHash('sha256');
+        s.uploading=true;
+        let keep=false;
         let bytes=0,first=Buffer.alloc(0);
         try{
+          await mkdir(dir,{recursive:true});
           await pipeline(req,new Transform({transform(chunk,enc,cb){bytes+=chunk.length;if(bytes>160*1024*1024)return cb(Object.assign(Error('Слишком большой файл'),{status:413}));if(first.length<2)first=Buffer.concat([first,chunk.subarray(0,2-first.length)]);hash.update(chunk);cb(null,chunk);}}),createWriteStream(tmp,{flags:'wx'}));
           if(first.toString()!=='MZ')fail(400,'Выбери Windows EXE.');
-          if(!canPublishRelease((await refreshUser(s)).rank))fail(403,'Право публикации отозвано.');
-          const digest=hash.digest('hex');await rename(tmp,path.join(dir,digest+'.exe'));
-          await writeFile(meta,JSON.stringify({version,hash:digest}));await rename(meta,manifest);
-          return send('Обновление опубликовано.');
-        }finally{await Promise.all([tmp,meta].map(p=>unlink(p).catch(()=>{})));}
+          const file={version,hash:hash.digest('hex'),path:tmp,ticket:id()};
+          await validatePackage(file);
+          if(route==='POST /release/prepare'){
+            const prior=s.pending;
+            if(prior?.commit)await prior.commit.catch(()=>{});
+            if(prior){clearTimeout(prior.timer);await unlink(prior.path).catch(()=>{});}
+            s.pending=file;
+            file.timer=setTimeout(()=>{
+              if(s.pending===file)delete s.pending;
+              Promise.resolve(file.commit).catch(()=>{}).finally(()=>unlink(tmp).catch(()=>{}));
+            },Math.max(1,Math.min(30*60000,s.until-Date.now()))).unref();
+            keep=true;
+            return json({ticket:file.ticket});
+          }
+          await commitRelease(s,file);
+          return send('Успешно! Версия '+version+' опубликована.');
+        }finally{s.uploading=false;if(!keep)await unlink(tmp).catch(()=>{});}
       }
       fail(404,'Страница не найдена.');
     }catch(e){if(!res.headersSent&&!res.destroyed){res.statusCode=e.status||503;if(e.retryAt)res.setHeader('Retry-After',String(Math.max(1,Math.ceil((e.retryAt-Date.now())/1000))));if(e.reason==='banned')res.setHeader('X-LPT-Reason','banned');send(e.status?e.message:'Сервис временно недоступен.');}else res.end();}
