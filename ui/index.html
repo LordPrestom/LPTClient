@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="redesign.css?v=3">
+<header class="window-bar" onpointerdown="if(event.target===this)send('drag')">
+  <b onpointerdown="send('drag')">LPT CLIENT</b>
+  <span><button onclick="send('min')" aria-label="Свернуть" title="Свернуть">−</button> <button onclick="send('close')" aria-label="Закрыть" title="Закрыть">×</button></span>
+</header>
+<aside class="sidebar">
+  <div class="wordmark"><i aria-hidden="true"></i><div><strong>LPT</strong><small>CLIENT</small></div></div>
+  <nav aria-label="Основная навигация">
+    <button class="nav" data-page="home" aria-current="page" onclick="page('home')"><span aria-hidden="true">&#xE80F;</span>Главная</button>
+    <button class="nav" data-page="versions" onclick="page('versions')"><span aria-hidden="true">&#xE896;</span>Версии</button>
+    <button class="nav" data-page="accounts" onclick="page('accounts')"><span aria-hidden="true">&#xE77B;</span>Аккаунты</button>
+    <button class="nav" data-page="mods" onclick="page('mods')"><span aria-hidden="true">&#xE74C;</span>Моды</button>
+    <button class="nav" data-page="settings" onclick="page('settings')"><span aria-hidden="true">&#xE713;</span>Настройки</button>
+  </nav>
+</aside>
+<main>
+  <div class="profile">
+    <button id="avatar" type="button" title="Сменить аватар" aria-label="Сменить аватар">♙</button>
+    <input type="file" id="photo" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+    <button id="nicklabel" class="account-chip" onclick="page('accounts')" title="Выбрать аккаунт">
+      <span class="acc-meta"><small>Аккаунт</small><b class="acc-name">Выбери аккаунт</b></span>
+      <span class="acc-chevron" aria-hidden="true">›</span>
+    </button>
+  </div>
+
+  <section id="home" class="active">
+    <article class="island-home">
+      <div class="island-sky" aria-hidden="true"><canvas id="island" width="600" height="460"></canvas></div>
+      <div class="island-copy"><h1 id="target">LPT CLIENT</h1>
+        <p class="island-label">Выбранная версия</p><h2 id="homeVersion"></h2>
+        <p id="status" role="status"></p>
+        <button class="island-play" id="play" onclick="launch()">Играть</button>
+        <button class="island-switch" onclick="page('versions')">Сменить версию <span aria-hidden="true">↗</span></button>
+      </div>
+    </article>
+  </section>
+
+  <section id="versions">
+    <div class="release-heading"><p>Minecraft Java Edition</p><h2>Версии</h2></div>
+    <input type="hidden" id="version" value="1.21.4">
+    <div class="release-grid" role="group" aria-label="Выбор версии Minecraft">
+      <button class="release-card" data-release="1.21.4" aria-pressed="true"><span class="art"></span><span class="card-caption"><strong>1.21.4</strong><small>Fabric</small><b class="version-action"></b></span></button>
+      <button class="release-card" data-release="1.21.11" aria-pressed="false"><span class="art"></span><span class="card-caption"><strong>1.21.11</strong><small>Fabric</small><b class="version-action"></b></span></button>
+    </div>
+    <div class="release-footer install-footer"><p id="installStatus" role="status"></p><button class="cancel-operation" type="button" onclick="cancelPreparation()" hidden>Отмена</button></div>
+  </section>
+
+  <section id="accounts">
+    <div class="page-head">
+      <div>
+        
+        <h2>Аккаунты</h2>
+        <p class="page-sub">Выбери аккаунт для входа в игру или добавь новый</p>
+      </div>
+      <span class="count-pill" id="accCount">0</span>
+    </div>
+    <div id="list" class="accounts-grid"></div>
+    <button class="add-account" type="button" onclick="openAccountDialog()">
+      <span class="plus" aria-hidden="true">＋</span>
+      <span class="add-copy"><b>Добавить аккаунт</b><small>Новый никнейм для Minecraft</small></span>
+      <span class="add-arrow" aria-hidden="true">→</span>
+    </button>
+    <dialog id="modal">
+      <button class="close" onclick="modal.close()" aria-label="Закрыть">×</button>
+      
+      <h2>Новый аккаунт</h2>
+      <p class="muted">Твой никнейм в Minecraft</p>
+      <div class="row nick-row">
+        <input id="nick" maxlength="16" aria-label="Никнейм Minecraft" placeholder="Введи никнейм">
+        <button type="button" class="dice" onclick="randomNick()" aria-label="Случайный ник">⚄</button>
+      </div>
+      <p id="nick-error" role="status"></p>
+      <p id="count" class="counter">0 / 16</p>
+      <button class="primary" onclick="add()">Создать аккаунт →</button>
+      <button class="ghost-btn" onclick="modal.close()">Отмена</button>
+    </dialog>
+  </section>
+
+  <section id="mods">
+    <div class="page-head">
+      <div>
+        <p class="eyebrow">Modrinth</p>
+        <h2>Каталог модов</h2>
+        <p id="modsver" class="page-sub"></p>
+      </div>
+      <span class="count-pill" id="modcount"></span>
+    </div>
+    <div class="search-bar">
+      <span class="search-icon" aria-hidden="true">⌕</span>
+      <input aria-label="Поиск модов" id="modsearch" placeholder="Поиск модов..." maxlength="80" onkeydown="if(event.key==='Enter')searchMods()">
+      <button onclick="searchMods()">Найти</button>
+    </div>
+    <p id="modstatus" class="muted"></p>
+    <div id="modlist" class="mods-grid"></div>
+    <p class="source-note">Источник: <b>Modrinth</b></p>
+  </section>
+
+  <section id="settings">
+    <h2 class="settings-title">Настройки</h2>
+    <div class="settings-tabs" role="group" aria-label="Раздел настроек">
+      <button type="button" data-settings="appearance" aria-pressed="true">Оформление</button>
+      <button type="button" data-settings="game" aria-pressed="false">Игра и файлы</button>
+      <button type="button" data-settings="personal" aria-pressed="false" aria-controls="personal-settings">Личные</button>
+    </div>
+    <div id="appearance-settings" class="settings-sheet">
+      <div class="settings-heading"><h3>Сезон острова</h3><button class="season-reset" id="plainTheme" type="button">Без сезона</button></div>
+      <div class="season-grid">
+        <button type="button" data-season="winter" aria-pressed="false"><span class="art"></span><span>Зима</span></button>
+        <button type="button" data-season="spring" aria-pressed="false"><span class="art"></span><span>Весна</span></button>
+        <button type="button" data-season="summer" aria-pressed="false"><span class="art"></span><span>Лето</span></button>
+        <button type="button" data-season="autumn" aria-pressed="false"><span class="art"></span><span>Осень</span></button>
+      </div>
+      <div class="settings-divider"></div>
+      <div class="settings-heading">
+        <h3>Цвет оформления</h3>
+        <output class="color-hex" id="colorHex">#48B984</output>
+      </div>
+      <div class="color-current">
+        <span class="color-dot" aria-hidden="true"></span>
+        <div><b>Акцент интерфейса</b><small>Готовые цвета или свой вариант</small></div>
+      </div>
+      <div id="swatches" class="swatches" role="group" aria-label="Цвета оформления"></div>
+      <div class="settings-actions color-actions">
+        <label class="custom-color">Свой цвет<input type="color" id="color" aria-label="Свой цвет"></label>
+        <button type="button" onclick="randomColor()">Случайный цвет</button>
+      </div>
+    </div>
+    <div id="game-settings" class="settings-sheet" hidden>
+      <div class="settings-heading"><h3><label for="ram">Память Minecraft</label></h3><output for="ram"><b id="ramlabel"></b> ГБ</output></div>
+      <input id="ram" type="range" min="2" max="16" oninput="save()"><div class="range-limits"><span>2 ГБ</span><span>16 ГБ</span></div>
+      <div class="settings-divider"></div>
+      <div class="settings-heading"><h3>Файлы игры</h3></div><p id="settings-folder"></p>
+      <div class="settings-actions"><button onclick="send('folder|'+version.value+'|game')">Открыть папку игры</button><button onclick="send('folder|'+version.value+'|mods')">Папка модов</button></div>
+    </div>
+    <div id="personal-settings" class="settings-sheet" hidden>
+      <div class="settings-heading"><h3>Аккаунт LPT</h3></div>
+      <p id="discord-info" role="status">Вход через сайт подтверждён.</p>
+      <div class="settings-actions">
+      </div>
+    </div>
+  </section>
+</main>
+<div id="veil"><div class="splash-center"><div id="intro">LPT CLIENT</div><div id="loading"><div class="splash-track"><div id="bar"></div></div><p id="percent">0%</p></div></div></div>
+<dialog id="launch-screen" aria-labelledby="launch-title">
+  <header class="launch-header" onpointerdown="if(!event.target.closest('button'))send('drag')">
+    <b>LPT CLIENT</b><span id="launch-player"></span><button type="button" aria-label="Свернуть" onclick="send('min')">−</button>
+    <button type="button" title="Закрыть" aria-label="Закрыть" onclick="send('close')">×</button>
+  </header>
+  <div class="launch-stage">
+    <div class="launch-card">
+      <div class="launch-landscape" aria-hidden="true"><canvas id="launch-island" width="480" height="320"></canvas></div>
+      <div class="launch-progress">
+        <div class="launch-tags"><b id="launch-version"></b><b>Fabric</b></div>
+        <h2 id="launch-title"><span>Запуск</span> Minecraft</h2>
+        <p id="launch-status" role="status"></p>
+        <div id="launch-track" role="progressbar" aria-label="Загрузка файлов" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+        <p id="launch-percent"></p>
+      </div>
+    </div>
+    <button id="launch-cancel" type="button" onclick="cancelPreparation()">Отмена</button>
+  </div>
+</dialog>
+<dialog id="modversion">
+  <button class="close" onclick="document.getElementById('modversion').close()" aria-label="Закрыть">×</button>
+  <small class="eyebrow">MODRINTH</small>
+  <h2 id="modtitle"></h2>
+  <p class="muted">Выбери версию игры</p>
+  <label class="modchoice"><input type="radio" name="modgame" value="1.21.4" checked><span><b>1.21.4</b><small>Fabric</small></span></label>
+  <label class="modchoice"><input type="radio" name="modgame" value="1.21.11"><span><b>1.21.11</b><small>Fabric</small></span></label>
+  <button class="primary" id="modconfirm">Скачать</button>
+</dialog>
+<dialog id="avatar-editor" aria-labelledby="avatar-title">
+  <h2 id="avatar-title">Изменить фото</h2>
+  <p>Перетащи фото, чтобы выбрать кадр.</p>
+  <div class="crop-stage"><canvas id="avatar-crop" width="288" height="288" tabindex="0" aria-label="Кадр аватара. Используй стрелки для сдвига"></canvas></div>
+  <div class="avatar-tools"><label for="avatar-zoom">Масштаб</label><output id="avatar-scale" for="avatar-zoom">100%</output></div>
+  <input id="avatar-zoom" type="range" min="1" max="3" value="1" step=".01">
+  <button id="pick-avatar" type="button">Выбрать фото</button>
+  <p id="avatar-error" role="status"></p>
+  <div class="avatar-footer"><button id="cancel-avatar">Отмена</button><button id="apply-avatar" class="primary">Применить</button></div>
+</dialog>
+<script src="script.js"></script>
+<script src="avatar.js"></script>
+<script src="island.js"></script>
+<script src="seasons.js?v=3"></script>
+</html>

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Version>0.1.0-preview.1</Version>
+    <Company>LordPrestomTEAM</Company>
+    <Authors>LordPrestom</Authors>
+    <Product>LPT CLIENT</Product>
+    <AssemblyTitle>LPT CLIENT</AssemblyTitle>
+    <Description>Лаунчер Minecraft от LordPrestomTEAM</Description>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>LPT.Open</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+    <PackageReference Include="CmlLib.Core" Version="4.1.0" />
+    <Content Include="ui\**\*" CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Update="PRIVACY.md;LICENSE;NOTICES.md;WEBVIEW2-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
+

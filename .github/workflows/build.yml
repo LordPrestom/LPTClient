@@ -1,0 +1,32 @@
+name: Build LPT Open
+on:
+  push:
+    branches: [open-launcher]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Check UI scripts
+        shell: pwsh
+        run: |
+          foreach ($script in Get-ChildItem ui/*.js) {
+            node --check $script.FullName
+            if ($LASTEXITCODE) { throw $script.Name }
+          }
+      - run: dotnet restore LPTClient.csproj --locked-mode
+      - run: dotnet publish LPTClient.csproj -c Release --no-restore --self-contained false -o out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LPT-Open-Windows
+          path: out/
+          if-no-files-found: error

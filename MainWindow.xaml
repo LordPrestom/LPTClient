@@ -1,0 +1,50 @@
+<Window x:Class="LPT.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:w="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf" Title="LPT Open Preview" Width="1120" Height="650" WindowStyle="None" ResizeMode="NoResize" MinWidth="900" MinHeight="600" Background="#151517" WindowStartupLocation="CenterScreen">
+ <Window.Resources>
+   <Style x:Key="AccountAction" TargetType="Button">
+     <Setter Property="Cursor" Value="Hand"/><Setter Property="BorderBrush" Value="#315044"/>
+     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+       <Border x:Name="ButtonFace" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="9" Padding="{TemplateBinding Padding}">
+         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+       </Border>
+       <ControlTemplate.Triggers>
+         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ButtonFace" Property="BorderBrush" Value="#AAE9BD"/></Trigger>
+         <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="ButtonFace" Property="BorderBrush" Value="White"/></Trigger>
+         <Trigger Property="IsEnabled" Value="False"><Setter TargetName="ButtonFace" Property="Opacity" Value=".6"/></Trigger>
+       </ControlTemplate.Triggers>
+     </ControlTemplate></Setter.Value></Setter>
+   </Style>
+   <Style x:Key="ChromeButton" TargetType="Button" BasedOn="{StaticResource AccountAction}">
+     <Setter Property="Width" Value="38"/><Setter Property="Margin" Value="3,3,0,3"/><Setter Property="Foreground" Value="White"/>
+     <Setter Property="FontSize" Value="18"/><Setter Property="Background" Value="#243034"/><Setter Property="BorderBrush" Value="#344348"/>
+   </Style>
+ </Window.Resources>
+ <Grid>
+  <w:WebView2 x:Name="Browser" Visibility="Collapsed"/>
+  <Grid x:Name="SignInScreen">
+    <Grid.Background><RadialGradientBrush Center=".26,.45" GradientOrigin=".26,.45" RadiusX=".83" RadiusY=".95">
+      <GradientStop Color="#1B3530" Offset="0"/><GradientStop Color="#111D20" Offset=".55"/><GradientStop Color="#0C1315" Offset="1"/>
+    </RadialGradientBrush></Grid.Background>
+    <Border Width="472" Background="#E5131F22" BorderBrush="#334940" BorderThickness="1" CornerRadius="20" Padding="36,30" HorizontalAlignment="Center" VerticalAlignment="Center"><StackPanel>
+      <TextBlock Text="LPT CLIENT" Foreground="#7DE7A3" FontWeight="Bold" FontSize="18"/>
+      <TextBlock Text="Вход в лаунчер" Foreground="White" FontSize="42" FontWeight="Bold" Margin="0,12,0,0"/>
+      <TextBlock Text="Вход через lptclient.online. Сайт проверяет доступ, получает версию и статус игровой сессии. Подробнее в PRIVACY.md." Foreground="#CADAD0" FontSize="17" TextWrapping="Wrap" Margin="0,8,0,24"/>
+      <Button Style="{StaticResource AccountAction}" x:Name="SignInButton" Click="StartSignIn" Content="Войти через сайт LPT" Padding="14,9" Background="#91E9B2" FontSize="16" FontWeight="SemiBold"/>
+      <TextBlock x:Name="SignInStatus" Foreground="#DCECE2" MinHeight="44" Margin="0,14,0,0" TextWrapping="Wrap"/>
+    </StackPanel></Border>
+  </Grid>
+  <Grid Height="38" VerticalAlignment="Top" Panel.ZIndex="5">
+    <Grid.Style><Style TargetType="Grid"><Setter Property="Visibility" Value="Collapsed"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding Visibility, ElementName=SignInScreen}" Value="Visible"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+
+      </Style.Triggers>
+    </Style></Grid.Style>
+    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <Border Background="Transparent" MouseLeftButtonDown="DragLauncher"><TextBlock Text="LPT CLIENT" VerticalAlignment="Center" Margin="16,0" FontSize="12" FontWeight="SemiBold" Foreground="#B7CBC1"/></Border>
+    <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="0,0,8,0">
+      <Button Style="{StaticResource ChromeButton}" Content="−" AutomationProperties.Name="Свернуть" ToolTip="Свернуть" Click="MinimizeLauncher"/>
+      <Button Style="{StaticResource ChromeButton}" Content="×" AutomationProperties.Name="Закрыть" ToolTip="Закрыть" Click="CloseSignIn"/>
+    </StackPanel>
+  </Grid>
+</Grid></Window>
+
