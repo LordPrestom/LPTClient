@@ -1,0 +1,41 @@
+name: Publish LPT Open preview 1
+on:
+  push:
+    branches: [open-launcher]
+    paths: ['.github/workflows/open-preview.yml']
+permissions: {}
+jobs:
+  preview:
+    if: github.repository == 'LordPrestom/LPTClient' && github.event.before == '00b7a338bbbdf960593af0d5278ad55219b586df'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify exact Windows build and publish isolated prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: LordPrestom/LPTClient
+        run: |
+          set -euo pipefail
+          file=LPT-Open-0.1.0-preview.1-Windows.zip
+          gh api repos/LordPrestom/LPTClient/actions/artifacts/17433438125/zip > "$file"
+          echo "cc45a1d1d4a861f44607961e632c1423b2c0b15954ac72f7f42570caa107ca57  $file" | sha256sum -c -
+          python3 - "$file" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              files = [n for n in z.namelist() if not n.endswith('/')]
+              assert sorted(files) == sorted(["CmlLib.Core.Commons.dll","CmlLib.Core.dll","ICSharpCode.SharpZipLib.dll","LICENSE","LPT.Open.deps.json","LPT.Open.dll","LPT.Open.exe","LPT.Open.pdb","LPT.Open.runtimeconfig.json","Microsoft.Web.WebView2.Core.dll","Microsoft.Web.WebView2.Core.xml","Microsoft.Web.WebView2.WinForms.dll","Microsoft.Web.WebView2.WinForms.xml","Microsoft.Web.WebView2.Wpf.dll","Microsoft.Web.WebView2.Wpf.xml","NOTICES.md","PRIVACY.md","SevenZip.dll","WEBVIEW2-LICENSE.txt","runtimes/win-arm64/native/WebView2Loader.dll","runtimes/win-x64/native/WebView2Loader.dll","runtimes/win-x86/native/WebView2Loader.dll","ui/avatar.js","ui/index.html","ui/island.js","ui/redesign.css","ui/script.js","ui/seasons.js","ui/style.css"]), files
+              assert z.testzip() is None
+              assert z.read("LPT.Open.exe").startswith(b"MZ")
+          PY
+          cat > notes.md <<'END'
+          Standalone unsigned Windows preview with browser-based LPT login, nickname profiles, Fabric version selection, memory settings and a Modrinth catalog.
+
+          Extract the ZIP and keep all files together. Run LPT.Open.exe with the .NET 10 Desktop Runtime and WebView2 installed. Gameplay requires Java and a Minecraft license. This separate preview excludes Visual, HUD and production auto-updates. It stores data under %LOCALAPPDATA%\LPTOpen. Login and gameplay have not been tested end to end. SignPath has not approved or signed this preview.
+
+          [Source and setup](https://github.com/LordPrestom/LPTClient/tree/00b7a338bbbdf960593af0d5278ad55219b586df) · [Privacy](https://github.com/LordPrestom/LPTClient/blob/00b7a338bbbdf960593af0d5278ad55219b586df/PRIVACY.md) · [Windows build](https://github.com/LordPrestom/LPTClient/actions/runs/50792393022)
+          END
+          sha256sum "$file" > SHA256SUMS.txt
+          gh release create lpt-open-v0.1.0-preview.1 "$file" SHA256SUMS.txt --target 00b7a338bbbdf960593af0d5278ad55219b586df --prerelease --latest=false --title "LPT Open 0.1.0-preview.1 (Windows)" --notes-file notes.md
